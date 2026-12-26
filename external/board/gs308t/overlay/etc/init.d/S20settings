@@ -1,7 +1,7 @@
 #!/bin/sh
-# Port settings and the API token live in their own flash area, so they survive restarts and upgrades.
+# Port settings, API token, certificate and SSH keys live in their own flash area, so they survive restarts and upgrades.
 D=/etc/gs308t
-start() {
+prepare() {
 	mkdir -p $D
 	# If it cannot be read, run without it rather than erase somebody's settings.
 	mount -t jffs2 mtd:settings $D || { echo "settings: flash area not readable; changes will not be kept"; return 1; }
@@ -12,7 +12,11 @@ start() {
 	flash_eraseall -j -q /dev/mtd$n && mount -t jffs2 mtd:settings $D && touch $D/.gs308t && sync
 }
 case "$1" in
-start) start ;;
+start)
+	prepare
+	# /root/.ssh and /etc/dropbear point here
+	mkdir -p $D/ssh $D/dropbear && chmod 700 $D/ssh $D/dropbear
+	;;
 stop) ;;
 *) echo "usage: $0 start"; exit 1 ;;
 esac

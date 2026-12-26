@@ -12,6 +12,10 @@ curl -fsSL "https://buildroot.org/downloads/$B.sign" -o dl/$B.sign
 want=$(sed -n 's/^SHA256: \([0-9a-f]\{64\}\).*/\1/p' dl/$B.sign | head -1)
 [ -n "$want" ] && echo "$want  dl/$B" | sha256sum -c -
 [ -d src/buildroot ] || { mkdir -p src/br.tmp; tar -xf dl/$B -C src/br.tmp --strip-components=1; mv src/br.tmp src/buildroot; }
+M=mbedtls-$MBEDTLS_VERSION.tar.bz2
+[ -f dl/$M ] || { curl -fsSL -o dl/$M.part "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/$M"; mv dl/$M.part dl/$M; }
+echo "$MBEDTLS_SHA256  dl/$M" | sha256sum -c -
+rm -rf src/mbedtls src/mbedtls.tmp; mkdir -p src/mbedtls.tmp; tar -xf dl/$M -C src/mbedtls.tmp --strip-components=1; mv src/mbedtls.tmp src/mbedtls
 # The RTL838x switch, ethernet and PHY drivers are GPL kernel code that is not in mainline yet.
 # OpenWrt's tree is where they are maintained; only its kernel files are taken, no userland.
 if [ ! -d src/openwrt-kernel ]; then

@@ -1,8 +1,9 @@
-/* gs308t-apid: REST API for the GS308T's ports. One process, no threads, no dependencies beyond libc. */
+/* gs308t-apid: REST API for the GS308T's ports, over HTTPS only. One process, no threads. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -18,12 +19,14 @@
 #include <time.h>
 #include <unistd.h>
 #include "api.h"
+#include "tls.h"
 #include "upgrade.h"
 
 #define MAX_CONNS 8
 #define MAX_REQUEST 32768       /* headers and body; every VLAN on one port needs about 20 KB */
 #define REQUEST_MS 10000
 #define DRAIN_MS 1000
+#define REPLY_MS 10000
 #define REPLY_FIRST_MS 300      /* lets a reply go out before the link restarts */
 
 const char *const counter_names[NUM_COUNTERS] = {
@@ -37,7 +40,7 @@ static size_t token_len;
 static char firmware[33];
 static int64_t restart_at;      /* 0 = no restart asked for */
 
-static int64_t now_ms(void)
+int64_t now_ms(void)
 {
 	struct timespec t;
 
@@ -166,6 +169,7 @@ static bool load_token(const char *path)
 {
 	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 	unsigned char r[26];
+	char line[sizeof r + 1];
 	ssize_t n;
 	int f = open(path, O_RDONLY | O_CLOEXEC);
 
@@ -182,11 +186,9 @@ static bool load_token(const char *path)
 	for (size_t i = 0; i < sizeof r; i++)
 		token[i] = abc[r[i] & 31];
 	token_len = sizeof r;
-	f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-	if (f < 0)
-		return false;
-	n = dprintf(f, "%s\n", token);
-	return !fsync(f) && !close(f) && n == (ssize_t)token_len + 1;
+	memcpy(line, token, token_len);
+	line[token_len] = '\n';
+	return write_file(path, line, token_len + 1, 0600);
 }
 
 /* ---- JSON input: one flat object with known keys ---- */
@@ -592,6 +594,7 @@ struct conn {
 };
 
 static struct conn conns[MAX_CONNS];
+#define SLOT(c) ((int)((c) - conns))
 
 static void hang_up(struct conn *c)
 {
@@ -609,23 +612,12 @@ static void reply(struct conn *c, int code)
 	char h[256];
 	int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n",
 		code, t, out_len, code == 401 ? "WWW-Authenticate: Bearer\r\n" : "");
-	struct iovec v[2] = { { h, (size_t)n }, { out, out_len } };
-	struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+	int64_t until = now_ms() + REPLY_MS;
 
 	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) & ~O_NONBLOCK);     /* SO_SNDTIMEO limits the wait */
-	while (v[0].iov_len + v[1].iov_len) {
-		ssize_t s = sendmsg(c->fd, &m, MSG_NOSIGNAL);
-
-		if (s <= 0)
-			return hang_up(c);
-		for (int i = 0; i < 2; i++) {
-			size_t k = (size_t)s < v[i].iov_len ? (size_t)s : v[i].iov_len;
-
-			v[i].iov_base = (char *)v[i].iov_base + k;
-			v[i].iov_len -= k;
-			s -= (ssize_t)k;
-		}
-	}
+	if (!tls_write(SLOT(c), h, (size_t)n, until) || !tls_write(SLOT(c), out, out_len, until))
+		return hang_up(c);
+	tls_end(SLOT(c));
 	shutdown(c->fd, SHUT_WR);
 	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
 	c->drain = true;
@@ -744,7 +736,7 @@ static void request(struct conn *c)
 		return reply(c, error(r, e));
 	c->upload = true;
 	c->left = want;
-	if (expect && have < want && send(c->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25, MSG_NOSIGNAL) != 25)
+	if (expect && have < want && !tls_write(SLOT(c), "HTTP/1.1 100 Continue\r\n\r\n", 25, now_ms() + REPLY_MS))
 		return hang_up(c);
 	upload(c, body, have < want ? have : want);
 }
@@ -754,32 +746,33 @@ static void readable(struct conn *c)
 	ssize_t n;
 
 	if (c->drain) {
-		n = recv(c->fd, c->buf, MAX_REQUEST, 0);
+		n = recv(c->fd, c->buf, MAX_REQUEST, 0);        /* still encrypted; nobody reads it */
 		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
 			hang_up(c);
 		return;
 	}
-	if (c->upload) {
-		n = recv(c->fd, c->buf, c->left < MAX_REQUEST ? c->left : MAX_REQUEST, 0);
-		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
-			hang_up(c);
-		else if (n > 0)
+	do {
+		if (c->upload)
+			n = tls_read(SLOT(c), c->buf, c->left < MAX_REQUEST ? c->left : MAX_REQUEST);
+		else
+			n = tls_read(SLOT(c), c->buf + c->len, MAX_REQUEST - c->len);
+		if (n == 0)
+			return hang_up(c);
+		if (n < 0)
+			return;
+		if (c->upload) {
 			upload(c, c->buf, (size_t)n);
-		return;
-	}
-	n = recv(c->fd, c->buf + c->len, MAX_REQUEST - c->len, 0);
-	if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
-		return hang_up(c);
-	if (n > 0) {
-		c->len += (size_t)n;
-		request(c);
-	}
+		} else {
+			c->len += (size_t)n;
+			request(c);
+		}
+	} while (c->fd >= 0 && !c->drain && tls_more(SLOT(c)));
 }
 
 static void accept_one(int l)
 {
 	struct timeval tv = { .tv_sec = 5 };
-	int fd = accept4(l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+	int fd = accept4(l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC), on = 1;
 	struct conn *c = NULL;
 
 	if (fd < 0)
@@ -794,7 +787,9 @@ static void accept_one(int l)
 	if (c->fd >= 0)
 		hang_up(c);     /* full: drop the one closest to timing out */
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);       /* or each reply waits 40 ms for an acknowledgement */
 	c->fd = fd;
+	tls_start(SLOT(c), fd);
 	c->drain = c->upload = false;
 	c->len = 0;
 	c->deadline = now_ms() + REQUEST_MS;
@@ -827,7 +822,7 @@ int main(int argc, char **argv)
 {
 	const char *dir = "/etc/gs308t";
 	char path[256];
-	int o, l, port = 80, r;
+	int o, l, port = 443, r;
 
 	while ((o = getopt(argc, argv, "p:d:")) != -1)
 		if (o == 'p')
@@ -849,6 +844,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "%s: unreadable or damaged\n", config_path);
 		return 1;
 	}
+	if (!tls_init(dir, MAX_CONNS))
+		return 1;
 	r = hw_init();
 	if (r) {
 		fprintf(stderr, "cannot reach the kernel: %s\n", strerror(-r));
@@ -874,7 +871,7 @@ int main(int argc, char **argv)
 		int64_t t = now_ms(), next = t + 60000;
 
 		for (int i = 0; i < MAX_CONNS; i++) {
-			f[i + 1] = (struct pollfd){ .fd = conns[i].fd, .events = POLLIN };
+			f[i + 1] = (struct pollfd){ .fd = conns[i].fd, .events = conns[i].fd >= 0 && !conns[i].drain && tls_wants_write(i) ? POLLOUT : POLLIN };
 			if (conns[i].fd >= 0 && conns[i].deadline < next)
 				next = conns[i].deadline;
 		}

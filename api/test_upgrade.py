@@ -2,11 +2,12 @@
 """Upgrade tests: forged and damaged files, and losing power at every single flash operation."""
 import http.client, json, os, socket, struct, subprocess, sys, tempfile, time, zlib
 sys.path.insert(0, "../scripts"); from mkupgrade import package, header, sign, pubkey
+from tlsclient import connect, context
 D = tempfile.mkdtemp(); PORT = 18081; TOKEN = "T" * 26; SLOT = 0xe80000; B = 65536
 os.environ["FAKE_DIR"] = D; path = lambda n: os.path.join(D, n)
 def key(n): subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", path(n)], check=True); return path(n)
 KEY, EVIL = key("good.pem"), key("evil.pem"); os.mkdir(path("k")); open(path("k/pubkey.h"), "w").write(pubkey(KEY))
-subprocess.run(["make", "-s", "-B", "test-apid", "KEYDIR=" + path("k")], check=True)
+subprocess.run(["make", "-s", "test-apid", "KEYDIR=" + path("k")], check=True)
 open(path("token"), "w").write(TOKEN + "\n")
 def uimage(tag, size, magic=0x4e474335):
     d = (tag * (size // len(tag) + 1))[:size]
@@ -35,8 +36,10 @@ class Server:
         raise SystemExit("did not start")
     def __enter__(s): return s
     def __exit__(s, *a): s.p.terminate(); s.p.wait()
+def CTX():
+    c = context(D); c.check_hostname = False; return c        # the certificate itself is still verified
 def req(m, p, body=None, token=TOKEN):
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=15); c.request(m, "/api/v1/" + p, body, {"Authorization": "Bearer " + token}); r = c.getresponse(); return r.status, json.loads(r.read())
+    c = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=15, context=CTX()); c.request(m, "/api/v1/" + p, body, {"Authorization": "Bearer " + token}); r = c.getresponse(); return r.status, json.loads(r.read())
 def up(f): return req("POST", "upgrade", f)
 def wait():
     for _ in range(3000):
@@ -71,10 +74,10 @@ def t_interrupted_upload():
     flash(); before = snap(); H = f"POST /api/v1/upgrade HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(GOOD)}\r\n".encode()
     with Server():
         for n in (0, 1, 187, 188, 189, 100000):
-            s = socket.create_connection(("127.0.0.1", PORT)); s.sendall(H + b"\r\n" + GOOD[:n]); time.sleep(.05); eq(req("GET", "upgrade")[1]["state"], "receiving"); eq(up(GOOD)[0], 409); eq(req("POST", "restart")[0], 409)
+            s = connect(D, PORT); s.sendall(H + b"\r\n" + GOOD[:n]); time.sleep(.05); eq(req("GET", "upgrade")[1]["state"], "receiving"); eq(up(GOOD)[0], 409); eq(req("POST", "restart")[0], 409)
             s.close(); time.sleep(.05); eq(req("GET", "upgrade")[1]["error"], "upload was interrupted")
         assert snap() == before
-        s = socket.create_connection(("127.0.0.1", PORT)); s.sendall(H + b"Expect: 100-continue\r\n\r\n"); eq(s.recv(100), b"HTTP/1.1 100 Continue\r\n\r\n")
+        s = connect(D, PORT); s.sendall(H + b"Expect: 100-continue\r\n\r\n"); eq(s.recv(100), b"HTTP/1.1 100 Continue\r\n\r\n")
         idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(20)]       # other clients cannot push an upload out
         for i in range(0, 400, 7): s.sendall(GOOD[i:i+7]); time.sleep(.001)
         s.sendall(GOOD[i+7:]); assert s.recv(9999).startswith(b"HTTP/1.1 202"); eq(wait()["state"], "ready"); assert boots() == NEW

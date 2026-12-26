@@ -3,5 +3,7 @@
 /out/
 /api/gs308t-apid
 /api/test-apid
+/api/test-fast
+/api/build/
 __pycache__/
 *.o

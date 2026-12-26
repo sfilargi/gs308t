@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs the API against a fake switch, built with memory and undefined-behaviour checks."""
-import json, os, random, socket, subprocess, sys, tempfile, time
+import json, os, random, socket, ssl, subprocess, sys, tempfile, time
+from tlsclient import connect
 
-D = tempfile.mkdtemp(); PORT = 18080; TOKEN = "T" * 26
+D = tempfile.mkdtemp(); PORT = int(os.environ.get("PORT", 18080)); ONLY = sys.argv[1:]; TOKEN = "T" * 26
 os.environ.update(FAKE_DIR=D, UBSAN_OPTIONS="print_stacktrace=1")
 def path(n): return os.path.join(D, n)
 def write(n, s): open(path(n), "w").write(s)
@@ -19,14 +20,14 @@ def start():
             time.sleep(.02)
     raise SystemExit("server did not start")
 def raw(data, step=None, close=False):
-    s = socket.create_connection(("127.0.0.1", PORT)); s.settimeout(15); out = b""
+    s = connect(D, PORT); out = b""
     try:
         if step:
             for i in range(0, len(data), step): s.sendall(data[i:i+step]); time.sleep(.001)
         else: s.sendall(data)
         if close: s.shutdown(socket.SHUT_WR)
         while (b := s.recv(65536)): out += b
-    except ConnectionError: pass
+    except (ConnectionError, ssl.SSLError): pass
     s.close(); return out
 def req(m, p, body=None, token=TOKEN, step=None):
     b = body if isinstance(body, bytes) else (body or "").encode()
@@ -90,7 +91,7 @@ def t_many_clients():
     for _ in range(20): eq(req("GET", P1)[0], 200)
     [s.close() for s in idle]
 def t_random():
-    r = random.Random(1); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 12; n = 0
+    r = random.Random(PORT); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 25; n = 0
     whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good
     while time.time() < end:
         full = r.random() < .3; b = bytearray(whole if full else good)
@@ -120,7 +121,7 @@ def t_token_and_damage():
 
 bad = 0
 for n, f in list(globals().items()):
-    if n.startswith("t_"):
+    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n != "t_random"):
         try: f(); print("ok  ", n[2:])
         except Exception as e: bad += 1; print("FAIL", n[2:], type(e).__name__, str(e)[:600])
 S.terminate(); S.wait()

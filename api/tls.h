@@ -6,7 +6,8 @@
 #include <sys/types.h>
 
 /* One TLS session per connection slot, 0 to n-1. */
-bool tls_init(const char *dir, int n);          /* loads the key and certificate, making them on first start */
+/* Loads the key and certificate, making them on first start. A new hostname gets a new certificate with the same key. */
+bool tls_init(const char *dir, const char *host, int n);
 void tls_start(int i, int fd);
 ssize_t tls_read(int i, void *buf, size_t n);   /* bytes, 0 = closed or failed, -1 = nothing yet */
 bool tls_more(int i);                           /* decrypted data is waiting, so poll() would not report it */

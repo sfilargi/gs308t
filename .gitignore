@@ -7,3 +7,4 @@
 /api/build/
 __pycache__/
 *.o
+/local/

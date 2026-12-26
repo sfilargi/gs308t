@@ -822,13 +822,19 @@ int main(int argc, char **argv)
 {
 	const char *dir = "/etc/gs308t";
 	char path[256];
+	struct utsname u;
+	const char *host = u.nodename;
 	int o, l, port = 443, r;
 
-	while ((o = getopt(argc, argv, "p:d:")) != -1)
+	uname(&u);
+
+	while ((o = getopt(argc, argv, "p:d:n:")) != -1)
 		if (o == 'p')
 			port = atoi(optarg);
 		else if (o == 'd')
 			dir = optarg;
+		else if (o == 'n')
+			host = optarg;
 		else
 			return 2;
 	signal(SIGPIPE, SIG_IGN);
@@ -844,7 +850,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "%s: unreadable or damaged\n", config_path);
 		return 1;
 	}
-	if (!tls_init(dir, MAX_CONNS))
+	if (!tls_init(dir, host, MAX_CONNS))
 		return 1;
 	r = hw_init();
 	if (r) {

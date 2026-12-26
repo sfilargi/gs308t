@@ -11,7 +11,7 @@ run() { n=$((n+1)); (cd $T/$1/api; shift; timeout 85 env "$@") > $T/$n.log 2>&1 
 all() { for p in $pids; do wait $p || r=1; done; pids=; }
 run a python3 test.py
 run b python3 test_upgrade.py
-run a PORT=18082 python3 test_tls.py good no_plain_http impostor old_protocols certificate restart_same_identity stalled_clients
+run a PORT=18082 python3 test_tls.py good no_plain_http impostor old_protocols certificate restart_same_identity new_hostname stalled_clients
 run a PORT=18083 python3 test_tls.py random_bytes
 all
 for s in 0 1 2; do run a PORT=1809$s SHARE=$s python3 test_tls.py tampering; done

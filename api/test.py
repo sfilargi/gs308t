@@ -12,7 +12,7 @@ def calls():
     write("calls", ""); return s
 def start():
     log = open(path("log"), "a")
-    p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D], stderr=log)
+    p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D, "-n", "gs308t"], stderr=log)
     for _ in range(200):
         try: socket.create_connection(("127.0.0.1", PORT)).close(); return p
         except OSError:

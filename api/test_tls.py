@@ -4,8 +4,8 @@ import json, os, random, socket, ssl, stat, subprocess, sys, tempfile, time
 from tlsclient import connect, context
 SHARES = 3; D = tempfile.mkdtemp(); PORT = int(os.environ.get("PORT", 18082)); ONLY = sys.argv[1:]; TOKEN = "T" * 26; os.environ["FAKE_DIR"] = D; path = lambda n: os.path.join(D, n)
 open(path("token"), "w").write(TOKEN + "\n")
-def start(ok=True):
-    p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D], stderr=open(path("log"), "a"))
+def start(ok=True, name="gs308t"):
+    p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D, "-n", name], stderr=open(path("log"), "a"))
     for _ in range(300):
         if p.poll() is not None: assert not ok; return p
         try: socket.create_connection(("127.0.0.1", PORT)).close(); assert ok; return p
@@ -54,9 +54,21 @@ def t_restart_same_identity():
     S.terminate(); S.wait(); k = open(path("tls.key"), "rb").read(); c = open(path("tls.crt"), "rb").read()
     for f, d in (("tls.key", b"junk"), ("tls.key", k[:-9]), ("tls.crt", c[:-9]), ("tls.crt", b"x" * 2000)):
         open(path(f), "wb").write(d); start(False); open(path("tls.key"), "wb").write(k); open(path("tls.crt"), "wb").write(c)
-    e = tempfile.mkdtemp(); open(e + "/token", "w").write(TOKEN); p = subprocess.Popen(["./test-apid", "-p", "18099", "-d", e], stderr=subprocess.DEVNULL); time.sleep(1); p.terminate(); p.wait()
+    e = tempfile.mkdtemp(); open(e + "/token", "w").write(TOKEN); p = subprocess.Popen(["./test-apid", "-p", "18099", "-d", e, "-n", "gs308t"], stderr=subprocess.DEVNULL); time.sleep(1); p.terminate(); p.wait()
     assert open(e + "/tls.key", "rb").read() != k; open(path("tls.key"), "wb").write(open(e + "/tls.key", "rb").read()); start(False)      # key and certificate must belong together
     open(path("tls.key"), "wb").write(k); S = start(); alive()
+def t_new_hostname():
+    global S
+    k = open(path("tls.key"), "rb").read(); c = context(D)
+    for n in ("gs308t-000001", "office", "a" * 47):
+        old = open(path("tls.crt"), "rb").read(); S.terminate(); S.wait(); S = start(name=n); now = open(path("tls.crt"), "rb").read()
+        assert now != old and open(path("tls.key"), "rb").read() == k and get(name=n)[0].startswith(b"HTTP/1.1 200") and get(name=n + ".local")[0]
+        for ctx, h in ((None, "gs308t"), (c, n)):       # the old name, and a client that only knows the old certificate
+            try: get(ctx, h); raise AssertionError("accepted")
+            except ssl.SSLCertVerificationError: pass
+        S.terminate(); S.wait(); S = start(name=n); assert open(path("tls.crt"), "rb").read() == now
+    for n in ("", "Bad", "a" * 48, "x,O=y", "a.b", "a\nb"): S.terminate(); S.wait(); S = start(name=n); alive()      # never into the certificate
+    S.terminate(); S.wait(); S = start(); alive()
 def t_stalled_clients():
     c, i, o = hello(); h = o.read(); held = []
     for n in range(24):

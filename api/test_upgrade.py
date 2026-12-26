@@ -29,7 +29,7 @@ def boots():    # what the boot loader does
     p = int(env().get("bootpartition", "0")); return valid(p) or valid(1 - p)
 class Server:
     def __init__(s, **e):
-        s.p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D], env={**os.environ, **{k: str(v) for k, v in e.items()}}, stderr=open(path("log"), "a"))
+        s.p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D, "-n", "gs308t"], env={**os.environ, **{k: str(v) for k, v in e.items()}}, stderr=open(path("log"), "a"))
         for _ in range(300):
             try: socket.create_connection(("127.0.0.1", PORT)).close(); return
             except OSError: time.sleep(.01)

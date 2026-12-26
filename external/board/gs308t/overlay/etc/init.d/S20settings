@@ -1,22 +1,52 @@
 #!/bin/sh
-# Port settings, API token, certificate and SSH keys live in their own flash area, so they survive restarts and upgrades.
+# Port settings, API token, certificate, SSH keys and hostname live in their own flash area, so they survive restarts and upgrades.
 D=/etc/gs308t
+KEYS=/usr/share/gs308t/authorized_keys          # built into the image, so a new switch can be reached without a serial cable
+
+# Whatever goes in, a valid hostname or nothing comes out.
+clean() { tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-*//' | cut -c1-40 | sed 's/-*$//'; }
+
+# The name set in Netgear's web page, if there was one.
+netgear_name() {
+	[ -f $D/startup-config ] || return 0
+	sed -n -e 's/^ *system name //p' -e 's/^! System Name: *//p' $D/startup-config | grep '[A-Za-z0-9]' | head -n 1 | clean
+}
+
+mac_name() { echo "gs308t-$(sed 's/://g' /sys/class/net/eth0/address | tail -c 7)" | clean; }
+
 prepare() {
 	mkdir -p $D
 	# If it cannot be read, run without it rather than erase somebody's settings.
 	mount -t jffs2 mtd:settings $D || { echo "settings: flash area not readable; changes will not be kept"; return 1; }
 	[ -e $D/.gs308t ] && return 0
 	echo "settings: first start, clearing the old contents"
+	name=$(netgear_name)
 	umount $D
 	n=$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd)
-	flash_eraseall -j -q /dev/mtd$n && mount -t jffs2 mtd:settings $D && touch $D/.gs308t && sync
+	flash_eraseall -j -q /dev/mtd$n && mount -t jffs2 mtd:settings $D || return 1
+	new=1
 }
-case "$1" in
-start)
-	prepare
+
+# Replace a file so that a power cut leaves the old one or the new one.
+keep() { cat > "$1.tmp" && sync && mv "$1.tmp" "$1" && sync; }
+
+start() {
+	new=; name=
+	prepare || new=1
 	# /root/.ssh and /etc/dropbear point here
 	mkdir -p $D/ssh $D/dropbear && chmod 700 $D/ssh $D/dropbear
-	;;
+	# Only on a new switch: keys that were removed later must stay removed.
+	[ -n "$new" ] && [ ! -e $D/ssh/authorized_keys ] && (umask 077; keep $D/ssh/authorized_keys < $KEYS)
+	h=$(head -n 1 $D/hostname 2>/dev/null | clean)
+	[ -n "$h" ] || { h=${name:-$(mac_name)}; echo "$h" | keep $D/hostname; }
+	hostname "$h"; echo "$h" > /etc/hostname
+	sed -i "s/^127\.0\.1\.1.*/127.0.1.1	$h/" /etc/hosts
+	# Last, so that a first start cut short by a power failure is done again
+	[ -n "$new" ] && touch $D/.gs308t && sync
+	echo "settings: this switch is $h"
+}
+case "$1" in
+start) start ;;
 stop) ;;
 *) echo "usage: $0 start"; exit 1 ;;
 esac

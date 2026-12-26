@@ -31,6 +31,7 @@ static struct session {
 static mbedtls_ssl_config conf;
 static mbedtls_pk_context key;
 static mbedtls_x509_crt cert;
+static char name[48], name_local[sizeof name + 6];      /* what the certificate is for */
 
 static int rng(void *unused, unsigned char *p, size_t n)
 {
@@ -102,14 +103,16 @@ static bool get_key(const char *path)
 static int make_cert(unsigned char *b, size_t size)
 {
 	mbedtls_x509_san_list local = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME }, .next = NULL };
-	mbedtls_x509_san_list name = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME }, .next = &local };
+	mbedtls_x509_san_list plain = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME }, .next = &local };
 	mbedtls_asn1_sequence usage = { .buf = { MBEDTLS_ASN1_OID, MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH), (unsigned char *)(uintptr_t)MBEDTLS_OID_SERVER_AUTH } };
 	unsigned char serial[16];
+	char subject[sizeof name + 3];
 	mbedtls_x509write_cert w;
 	int n = -1;
 
-	name.node.san.unstructured_name = (mbedtls_x509_buf){ .p = (unsigned char *)(uintptr_t)"gs308t", .len = 6 };
-	local.node.san.unstructured_name = (mbedtls_x509_buf){ .p = (unsigned char *)(uintptr_t)"gs308t.local", .len = 12 };
+	plain.node.san.unstructured_name = (mbedtls_x509_buf){ .p = (unsigned char *)name, .len = strlen(name) };
+	local.node.san.unstructured_name = (mbedtls_x509_buf){ .p = (unsigned char *)name_local, .len = strlen(name_local) };
+	snprintf(subject, sizeof subject, "CN=%s", name);
 	mbedtls_x509write_crt_init(&w);
 	mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
 	mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
@@ -118,16 +121,21 @@ static int make_cert(unsigned char *b, size_t size)
 	if (!rng(NULL, serial, sizeof serial)) {
 		serial[0] = (serial[0] & 0x7f) | 0x40;
 		if (!mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof serial) &&
-		    !mbedtls_x509write_crt_set_subject_name(&w, "CN=gs308t") && !mbedtls_x509write_crt_set_issuer_name(&w, "CN=gs308t") &&
+		    !mbedtls_x509write_crt_set_subject_name(&w, subject) && !mbedtls_x509write_crt_set_issuer_name(&w, subject) &&
 		    !mbedtls_x509write_crt_set_validity(&w, "20240101000000", "99991231235959") &&
 		    !mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) &&
 		    !mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) &&
 		    !mbedtls_x509write_crt_set_ext_key_usage(&w, &usage) &&
-		    !mbedtls_x509write_crt_set_subject_alternative_name(&w, &name))
+		    !mbedtls_x509write_crt_set_subject_alternative_name(&w, &plain))
 			n = mbedtls_x509write_crt_der(&w, b, size, rng, NULL);
 	}
 	mbedtls_x509write_crt_free(&w);
 	return n;
+}
+
+static bool load_cert(const unsigned char *b, int n)
+{
+	return !mbedtls_x509_crt_parse_der(&cert, b, (size_t)n) && !mbedtls_pk_check_pair(&cert.pk, &key, rng, NULL);
 }
 
 static bool get_cert(const char *path)
@@ -135,17 +143,21 @@ static bool get_cert(const char *path)
 	unsigned char b[1024], h[32];
 	int n = read_file(path, b, sizeof b);
 
-	if (n < 0)
+	if (n < 0 || (n && !load_cert(b, n)))
 		return false;
-	if (!n) {
+	if (!n || cert.subject.val.len != strlen(name) || memcmp(cert.subject.val.p, name, strlen(name))) {
 		n = make_cert(b, sizeof b);
 		if (n <= 0)
 			return false;
 		memmove(b, b + sizeof b - n, (size_t)n);
 		if (!write_file(path, b, (size_t)n, 0644))
 			return false;
+		mbedtls_x509_crt_free(&cert);
+		mbedtls_x509_crt_init(&cert);
+		if (!load_cert(b, n))
+			return false;
 	}
-	if (mbedtls_x509_crt_parse_der(&cert, b, (size_t)n) || mbedtls_pk_check_pair(&cert.pk, &key, rng, NULL) || mbedtls_sha256(b, (size_t)n, h, 0))
+	if (mbedtls_sha256(b, (size_t)n, h, 0))
 		return false;
 	fprintf(stderr, "certificate SHA-256: ");
 	for (int i = 0; i < 32; i++)
@@ -173,10 +185,14 @@ static int net_recv(void *arg, unsigned char *b, size_t n)
 	return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
-bool tls_init(const char *dir, int n)
+bool tls_init(const char *dir, const char *host, int n)
 {
 	char path[280];
 
+	if (!*host || strlen(host) >= sizeof name || host[strspn(host, "abcdefghijklmnopqrstuvwxyz0123456789-")])
+		host = "gs308t";
+	snprintf(name, sizeof name, "%s", host);
+	snprintf(name_local, sizeof name_local, "%s.local", name);
 	mbedtls_pk_init(&key);
 	mbedtls_x509_crt_init(&cert);
 	mbedtls_ssl_config_init(&conf);

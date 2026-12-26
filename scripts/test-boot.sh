@@ -1,5 +1,5 @@
 #!/bin/bash
-# On dev1: start the built root filesystem in an emulator, several cases side by side. Needs scripts/qemu-kernel.sh once.
+# On the host: start the built root filesystem in an emulator, several cases side by side. Needs scripts/qemu-kernel.sh once.
 # usage: scripts/test-boot.sh [backup of a Netgear settings area]
 set -u; cd "$(dirname "$0")/.."; T=$(mktemp -d); r=0; pids=
 [ -n "${1:-}" ] && cp "$1" $T/settings.bin

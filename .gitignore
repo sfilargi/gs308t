@@ -8,3 +8,14 @@
 __pycache__/
 *.o
 /local/
+/tools/switch.env
+/tools/switch.crt
+/tools/api-token.txt
+/tools/switch-known-hosts
+/tools/*.log
+/tools/console-send.txt
+/tools/backup/
+/tools/tftp/
+*.bix
+*.upgrade
+*.pem

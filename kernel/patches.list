@@ -1,0 +1,55 @@
+# Every patch applied on top of kernel.org Linux, in order. Nothing else is used.
+# The driver sources themselves are copied from OpenWrt's target/linux/realtek/files-6.18.
+
+# field_prep()/field_get() helpers from Linux 6.19 (two parts)
+generic/backport-6.18/211-01-v6.19-bitfield-Add-less-checking-__FIELD_-GET-PREP.patch
+generic/backport-6.18/211-02-v6.19-bitfield-Add-non-constant-field_-prep-get-helpers.patch
+
+# Let switch drivers see VLAN protocol and multicast snooping changes (the driver implements both hooks)
+generic/pending-6.18/644-net-dsa-pass-bridge-VLAN-protocol-changes-to-drivers.patch
+generic/pending-6.18/645-net-dsa-pass-bridge-multicast-snooping-changes-to-drivers.patch
+
+# Interrupt controller
+realtek/patches-6.18/032-06-v7.3-irqchip-irq-realtek-rtl-Add-a-select-function.patch
+realtek/patches-6.18/032-07-v7.3-irqchip-irq-realtek-rtl-Allow-shuffled-interrupt-ord.patch
+realtek/patches-6.18/032-08-v7.3-irqchip-irq-realtek-rtl-Activate-multiple-parents.patch
+
+# Watchdog, clocks and timer
+realtek/patches-6.18/034-01-v7.2-watchdog-realtek-otto-prevent-PHASE2-underflows.patch
+realtek/patches-6.18/034-02-v7.2-watchdog-realtek-otto-enable-clock-before-using-IO.patch
+realtek/patches-6.18/035-v7.3-watchdog-realtek-otto-change-to-use-regmap-API.patch
+realtek/patches-6.18/036-v7.3-clocksource-rtl-otto-change-driver-to-use-__raw-reads-and-writes.patch
+realtek/patches-6.18/038-v7.4-watchdog-realtek_otto-do-not-sleep-in-the-restart-handler.patch
+realtek/patches-6.18/318-add-rtl83xx-clk-support.patch
+
+# SPI flash controller
+realtek/patches-6.18/037-v7.3-spi-realtek-rtl-change-to-__raw-reads-and-writes.patch
+
+# GPIO and pins
+realtek/patches-6.18/021-v6.19-gpio-regmap-Bypass-cache-for-shadowed-outputs.patch
+realtek/patches-6.18/039-01-v7.4-gpio-realtek-otto-use-__raw_readl-writel-in-realtek_.patch
+realtek/patches-6.18/039-02-v7.4-gpio-realtek-otto-make-bank_read-write-overridable-b.patch
+realtek/patches-6.18/042-01-v7.4-pinctrl-range-check.patch
+realtek/patches-6.18/042-02-v7.4-realtek-otto-gpio-add-pinctrl.patch
+
+# Board support, load address
+realtek/patches-6.18/300-01-enhance-realtek-platform-config.patch
+realtek/patches-6.18/300-02-enhance-realtek-board-setup.patch
+realtek/patches-6.18/300-03-realtek-board-increase-fixup_fdt-buffer-to-32-KiB.patch
+
+# Switch, ethernet and PHY drivers
+realtek/patches-6.18/331-add-realtek-otto-table-driver.patch
+realtek/patches-6.18/700-dsa-mdio-increase-max-ports-for-rtl839x-rtl931x.patch
+realtek/patches-6.18/716-net-ethernet-add-support-for-rtl838x-ethernet.patch
+realtek/patches-6.18/718-net-dsa-add-support-for-otto-switch.patch
+realtek/patches-6.18/720-add-rtl-phy.patch
+kernel/patches/721-net-dsa-add-support-for-tag-rtl-otto.patch
+realtek/patches-6.18/722-net-dsa-let-hw-port-metadata-mark-trapped-frames.patch
+
+# MDIO buses: port PHYs and the RTL8231 chip that drives the power light
+kernel/patches/723-net-mdio-Add-Realtek-Otto-auxiliary-controller.patch
+realtek/patches-6.18/802-mfd-Add-RTL8231-core-device.patch
+realtek/patches-6.18/803-pinctrl-Add-RTL8231-pin-control-and-GPIO-support.patch
+kernel/patches/806-add-mdio-driver.patch
+kernel/patches/900-build-glue.patch
+kernel/patches/901-otto-no-pcs.patch

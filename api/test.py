@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Runs the API against a fake switch, built with memory and undefined-behaviour checks."""
+import json, os, random, socket, subprocess, sys, tempfile, time
+
+D = tempfile.mkdtemp(); PORT = 18080; TOKEN = "T" * 26
+os.environ.update(FAKE_DIR=D, UBSAN_OPTIONS="print_stacktrace=1")
+def path(n): return os.path.join(D, n)
+def write(n, s): open(path(n), "w").write(s)
+def calls():
+    s = open(path("calls")).read().split("\n")[:-1] if os.path.exists(path("calls")) else []
+    write("calls", ""); return s
+def start():
+    log = open(path("log"), "a")
+    p = subprocess.Popen(["./test-apid", "-p", str(PORT), "-d", D], stderr=log)
+    for _ in range(200):
+        try: socket.create_connection(("127.0.0.1", PORT)).close(); return p
+        except OSError:
+            if p.poll() is not None: return p
+            time.sleep(.02)
+    raise SystemExit("server did not start")
+def raw(data, step=None, close=False):
+    s = socket.create_connection(("127.0.0.1", PORT)); s.settimeout(15); out = b""
+    try:
+        if step:
+            for i in range(0, len(data), step): s.sendall(data[i:i+step]); time.sleep(.001)
+        else: s.sendall(data)
+        if close: s.shutdown(socket.SHUT_WR)
+        while (b := s.recv(65536)): out += b
+    except ConnectionError: pass
+    s.close(); return out
+def req(m, p, body=None, token=TOKEN, step=None):
+    b = body if isinstance(body, bytes) else (body or "").encode()
+    h = f"{m} {p} HTTP/1.1\r\nHost: x\r\n" + (f"Authorization: Bearer {token}\r\n" if token else "") + f"Content-Length: {len(b)}\r\n\r\n"
+    r = raw(h.encode() + b, step); head, _, rest = r.partition(b"\r\n\r\n")
+    assert f"Content-Length: {len(rest)}".encode() in head, (head, len(rest))
+    return int(head.split()[1]), json.loads(rest)
+def eq(a, b): assert a == b, f"\n got {a!r}\nwant {b!r}"
+def patch(b, port=1, **k): return req("PATCH", f"/api/v1/ports/{port}", b if isinstance(b, (str, bytes)) else json.dumps(b), **k)
+
+write("token", TOKEN + "\n"); S = start(); P1 = "/api/v1/ports/1"
+def t_auth():
+    for t in (None, "", "wrong", TOKEN[:-1], TOKEN + "T"): eq(req("GET", P1, token=t)[0], 401)
+    eq(req("GET", P1)[0], 200)
+def t_read():
+    c, v = req("GET", "/api/v1/ports"); eq(c, 200); eq([p["id"] for p in v], list(range(1, 9)))
+    eq(v[0]["config"], {"enabled": True, "name": "", "speed": "auto", "untagged_vlan": 1, "tagged_vlans": []})
+    eq(v[0]["status"]["counters"]["rx_bytes"], 2**64 - 1); eq(v[0]["status"]["speed_mbps"], 1000); assert "speed_mbps" not in v[1]["status"]
+    eq(req("GET", "/api/v1/system")[1]["model"], "GS308T")
+def t_routes():
+    for p in ("/", "/api/v1/ports/0", "/api/v1/ports/9", "/api/v1/ports/11", "/api/v1/ports/", "/api/v1/ports/1/", "/api/v1/ports/x", "/../etc/passwd"): eq(req("GET", p)[0], 404)
+    eq(req("POST", P1)[0], 405); eq(req("PUT", "/api/v1/ports")[0], 405); eq(req("DELETE", "/api/v1/system")[0], 405)
+def t_change():
+    calls(); eq(patch({"enabled": False, "name": 'desk "é" \\ 😀', "untagged_vlan": 10, "tagged_vlans": [30, 20, 20]}, 3)[1]["config"],
+        {"enabled": False, "name": 'desk "é" \\ 😀', "speed": "auto", "untagged_vlan": 10, "tagged_vlans": [20, 30]})
+    eq(calls(), ["port 3 vlan 10 tagged 20 30", "port 3 down"])
+    eq(patch({"enabled": True}, 3)[1]["config"]["tagged_vlans"], [20, 30])      # untouched fields stay
+def t_speed_after_reply():
+    calls(); eq(patch({"speed": "100"})[1]["config"]["speed"], "100"); eq(calls(), ["port 1 vlan 1 tagged", "port 1 up"])
+    time.sleep(.6); eq(calls(), ["port 1 speed 100"])
+def t_speed_failure():
+    calls(); write("fail", "speed 10\n"[:-1]); patch({"speed": "10"}, 2); time.sleep(.6); write("fail", "")
+    eq(req("GET", "/api/v1/ports/2")[1]["config"]["speed"], "auto"); eq(calls()[-2:], ["port 2 speed 10", "port 2 speed 0"])
+def t_failure_undone():
+    calls(); write("fail", "port 4 down"); eq(patch({"enabled": False, "untagged_vlan": 7}, 4)[0], 500); write("fail", "")
+    eq(calls(), ["port 4 vlan 7 tagged", "port 4 down", "port 4 vlan 1 tagged", "port 4 up"])
+    eq(req("GET", "/api/v1/ports/4")[1]["config"]["untagged_vlan"], 1)
+def t_bad_input():
+    calls()
+    for b in ('', '{', '[]', 'null', '{"x":1}', '{"enabled":1}', '{"enabled":"true"}', '{"enabled":truex}', '{"speed":"2500"}', '{"speed":100}', '{"name":5}', '{"name":"a\\nb"}',
+              '{"name":"a\nb"}', '{"name":"\\u0000"}', '{"name":"\\ud800"}', '{"name":"\\ud800\\u0041"}', '{"name":"\\q"}', '{"name":"' + "a" * 65 + '"}', '{"name":"abc', '{"name":"abc\\',
+              '{"untagged_vlan":0}', '{"untagged_vlan":4095}', '{"untagged_vlan":-1}', '{"untagged_vlan":1.5}', '{"untagged_vlan":99999999999999}', '{"tagged_vlans":[1]}', '{"tagged_vlans":[2,]}',
+              '{"tagged_vlans":[2}', '{"tagged_vlans":2}', '{"tagged_vlans":["2"]}', '{"enabled":true,}', '{"enabled":true} x', '{"enabled":true}{}', b'{"name":"\xff"}', b'{"name":"\xed\xa0\x80"}', b'{"name":"\xc0\x80"}', b'{"name":"\xe2\x82"}'):
+        c, v = patch(b); assert c == 400 and v["error"], (b, c, v)
+    eq(calls(), []); eq(patch({"name": "a" * 64}, 5)[0], 200)
+def t_all_vlans():
+    v = list(range(2, 4095)); b = json.dumps({"tagged_vlans": v}, separators=(",", ":"))
+    for p in range(1, 9): eq(patch({"untagged_vlan": 1, "tagged_vlans": []}, p)[0], 200); eq(patch(b, p)[1]["config"]["tagged_vlans"], v)
+    c, r = req("GET", "/api/v1/ports"); eq([len(x["config"]["tagged_vlans"]) for x in r], [4093] * 8)
+def t_http():
+    A = f"Authorization: Bearer {TOKEN}\r\n".encode()
+    def code(b, **k): r = raw(b, **k); return int(r.split()[1]) if r else 0
+    eq(code(b"GET /api/v1/system HTTP/1.1\r\n" + A + b"\r\n"), 200); eq(code(b"GET /api/v1/system HTTP/1.0\r\nauthorization:  Bearer " + TOKEN.encode() + b"\r\n\r\n"), 200)
+    for b in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET /\r\n\r\n", b"GET / FTP\r\n\r\n", b"GET /\0 HTTP/1.1\r\n\r\n", b"GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n",
+              b"GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", b"GET / HTTP/1.1\r\nContent-Length: 1x\r\n\r\n"): eq(code(b), 400)
+    eq(code(b"GET / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n"), 413); eq(code(b"GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), 501)
+    eq(code(b"A" * 32768), 413); eq(raw(b"GET / HT", close=True), b"")
+    eq(patch({"name": "slow"}, 6, step=1)[1]["config"]["name"], "slow")
+def t_many_clients():
+    idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(30)]
+    for _ in range(20): eq(req("GET", P1)[0], 200)
+    [s.close() for s in idle]
+def t_random():
+    r = random.Random(1); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 12; n = 0
+    whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good
+    while time.time() < end:
+        full = r.random() < .3; b = bytearray(whole if full else good)
+        for _ in range(r.randint(1, 4)):
+            i = r.randrange(len(b)); k = r.random()
+            if k < .5: b[i] = r.choice(b'"\\{}[],:0129u \r\n\0\xff\xc3' + bytes([r.randrange(256)]))
+            elif k < .75: del b[i:i + r.randint(1, 8)]
+            else: b[i:i] = b[r.randrange(len(b)):][:r.randint(1, 20)]
+        if full: raw(bytes(b), close=True)
+        else: assert patch(bytes(b), 7)[0] in (200, 400)
+        assert S.poll() is None, bytes(b); n += 1
+    print("  random requests:", n)
+def t_restart_keeps_settings():
+    global S
+    patch({"speed": "100"}); time.sleep(.6)     # the random requests may have changed port 1
+    patch({"name": "  spaced  ", "enabled": False, "untagged_vlan": 9, "tagged_vlans": []}, 8); before = req("GET", "/api/v1/ports")[1]
+    S.terminate(); S.wait(); calls(); S = start(); eq(req("GET", "/api/v1/ports")[1], before)
+    c = calls(); assert "port 8 vlan 9 tagged" in c and "port 8 down" in c and "port 1 speed 100" in c, [x[:40] for x in c]
+def t_token_and_damage():
+    global S
+    S.terminate(); S.wait(); os.remove(path("token")); S = start(); t = open(path("token")).read().strip()
+    eq(len(t), 26); eq(os.stat(path("token")).st_mode & 0o777, 0o600); eq(req("GET", P1, token=t)[0], 200); eq(req("GET", P1)[0], 401)
+    S.terminate(); S.wait(); keep = open(path("ports")).read()
+    for bad in ("junk\n", "9 1 0 1 - x\n", "1 1 0 0 - x\n", "1 1 7 1 - x\n", "1 1 0 1 1 x\n", "1 1 0 1 2, x\n", "1 1 0 1 -\n", "1 1 0 1 - " + "a" * 65 + "\n"):
+        write("ports", bad); p = start(); assert p.wait(5) == 1, bad
+    write("ports", keep); S = start(); assert S.poll() is None
+
+bad = 0
+for n, f in list(globals().items()):
+    if n.startswith("t_"):
+        try: f(); print("ok  ", n[2:])
+        except Exception as e: bad += 1; print("FAIL", n[2:], type(e).__name__, str(e)[:600])
+S.terminate(); S.wait()
+L = open(path("log")).read()
+if "ERROR:" in L or "runtime error" in L: bad += 1; print(L[-3000:])
+sys.exit(bad > 0)

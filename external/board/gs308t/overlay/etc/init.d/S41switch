@@ -1,0 +1,25 @@
+#!/bin/sh
+# Put all front ports in one VLAN-aware bridge and ask for an address on VLAN 1.
+start() {
+	[ -d /sys/class/net/lan1 ] || { echo "switch: no lan ports found"; return 1; }
+	ip link set eth0 up
+	[ -d /sys/class/net/br0 ] || brctl addbr br0
+	echo 1 > /sys/class/net/br0/bridge/vlan_filtering
+	for p in 1 2 3 4 5 6 7 8; do
+		[ -d /sys/class/net/lan$p ] || continue
+		brctl addif br0 lan$p
+		ip link set lan$p up
+	done
+	ip link set br0 up
+	udhcpc -b -i br0 -x hostname:"$(hostname)" -p /var/run/udhcpc.br0.pid >/dev/null
+}
+stop() {
+	[ -f /var/run/udhcpc.br0.pid ] && kill "$(cat /var/run/udhcpc.br0.pid)"
+	ip link set br0 down
+	brctl delbr br0
+}
+case "$1" in
+start|stop) $1 ;;
+restart) stop; start ;;
+*) echo "usage: $0 start|stop|restart"; exit 1 ;;
+esac

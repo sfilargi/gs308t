@@ -1,0 +1,89 @@
+/* Stand-in for the switch, for tests. Logs each call; fails calls containing the text in the file "fail". */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "api.h"
+
+static int call(const char *s)
+{
+	const char *d = getenv("FAKE_DIR");
+	char p[256], b[128] = "";
+	FILE *f;
+
+	snprintf(p, sizeof p, "%s/calls", d);
+	if ((f = fopen(p, "a"))) { fprintf(f, "%s\n", s); fclose(f); }
+	snprintf(p, sizeof p, "%s/fail", d);
+	if ((f = fopen(p, "r"))) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+	return b[0] && strstr(s, b) ? -EIO : 0;
+}
+int hw_init(void) { return 0; }
+int hw_set_up(int port, bool up) { char b[64]; snprintf(b, sizeof b, "port %d %s", port, up ? "up" : "down"); return call(b); }
+int hw_set_speed(int port, int s) { char b[64]; snprintf(b, sizeof b, "port %d speed %d", port, s); return call(b); }
+int hw_set_vlans(int port, const struct port_config *c)
+{
+	static char b[32768];
+	int n = snprintf(b, sizeof b, "port %d vlan %d tagged", port, c->untagged);
+
+	for (int v = 1; v <= VID_MAX; v++)
+		if (vid_get(c->tagged, v))
+			n += snprintf(b + n, sizeof b - (size_t)n, " %d", v);
+	return call(b);
+}
+void hw_status(int port, struct port_status *s)
+{
+	memset(s, 0, sizeof *s);
+	if (port == 1) { s->link = true; s->speed = 1000; strcpy(s->duplex, "full"); s->counter[0] = 18446744073709551615u; }
+}
+
+void hw_restart(void) { call("restart"); }
+
+/* Flash made of files. Like the real thing, writing can only clear bits. FAKE_CUT=n loses power halfway through
+ * the n-th erase or write; FAKE_BAD=n makes that one silently store a wrong byte. */
+int hw_flash_open(const char *name, size_t size)
+{
+	char p[256];
+	struct stat s;
+	int fd;
+
+	snprintf(p, sizeof p, "%s/%s", getenv("FAKE_DIR"), name);
+	fd = open(p, O_RDWR);
+	if (fd < 0)
+		return -errno;
+	return fstat(fd, &s) || (size_t)s.st_size != size ? -EINVAL : fd;
+}
+int hw_flash_read(int fd, size_t at, void *buf, size_t n) { return pread(fd, buf, n, (off_t)at) == (ssize_t)n ? 0 : -EIO; }
+static int store(int fd, size_t at, unsigned char *b)
+{
+	static int count;
+	const char *cut = getenv("FAKE_CUT"), *bad = getenv("FAKE_BAD");
+
+	count++;
+	if (cut && atoi(cut) == count) {
+		if (pwrite(fd, b, FLASH_BLOCK / 2 + 13, (off_t)at)) {}
+		_exit(9);
+	}
+	if (bad && atoi(bad) == count)
+		b[100] ^= 1;
+	return pwrite(fd, b, FLASH_BLOCK, (off_t)at) == FLASH_BLOCK ? 0 : -EIO;
+}
+int hw_flash_erase(int fd, size_t at)
+{
+	static unsigned char b[FLASH_BLOCK];
+
+	memset(b, 0xff, sizeof b);
+	return store(fd, at, b);
+}
+int hw_flash_write(int fd, size_t at, const void *buf, size_t n)
+{
+	static unsigned char b[FLASH_BLOCK];
+
+	if (n != FLASH_BLOCK || hw_flash_read(fd, at, b, n))
+		return -EIO;
+	for (size_t i = 0; i < n; i++)
+		b[i] &= ((const unsigned char *)buf)[i];
+	return store(fd, at, b);
+}

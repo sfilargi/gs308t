@@ -1,0 +1,50 @@
+Drop fibre-port (PCS) lookup from the switch driver.
+
+All eight GS308T ports use the built-in copper PHYs, and the lookup needs a
+large out-of-tree patch series.
+---
+--- a/drivers/net/dsa/rtl_otto/otto_mac.c	2026-12-25 23:20:09.501476855 -0800
++++ b/drivers/net/dsa/rtl_otto/otto_mac.c	2026-12-25 23:20:09.517476790 -0800
+@@ -6,7 +6,6 @@
+ #include <linux/ethtool.h>
+ #include <linux/if_vlan.h>
+ #include <linux/of.h>
+-#include <linux/pcs/pcs.h>
+ #include <linux/phylink.h>
+ #include <linux/regmap.h>
+ #include <net/dsa.h>
+@@ -399,20 +398,9 @@
+ 				  mask, field_prep(mask, src_val));
+ }
+ 
+-static int otto_mac_phylink_fill_available_pcs(struct phylink_config *config,
+-					       struct phylink_pcs **available_pcs,
+-					       unsigned int num_possible_pcs)
+-{
+-	struct dsa_port *dp = dsa_phylink_to_port(config);
+-
+-	return fwnode_phylink_pcs_parse(of_fwnode_handle(dp->dn),
+-					available_pcs, num_possible_pcs);
+-}
+-
+ void otto_mac_phylink_get_caps(struct dsa_switch *ds, int port,
+ 			       struct phylink_config *config)
+ {
+-	struct dsa_port *dp = dsa_to_port(ds, port);
+ 	struct otto_dsa_priv *priv = ds->priv;
+ 	unsigned long caps = priv->mac->capabilities;
+ 
+@@ -433,13 +421,6 @@
+ 		__set_bit(PHY_INTERFACE_MODE_10G_QXGMII, config->supported_interfaces);
+ 	}
+ 
+-	config->num_possible_pcs = fwnode_phylink_pcs_count(of_fwnode_handle(dp->dn));
+-	if (config->num_possible_pcs) {
+-		config->fill_available_pcs = otto_mac_phylink_fill_available_pcs;
+-		bitmap_copy(config->pcs_interfaces, config->supported_interfaces,
+-			    PHY_INTERFACE_MODE_MAX);
+-	}
+-
+ 	__set_bit(PHY_INTERFACE_MODE_INTERNAL, config->supported_interfaces);
+ }
+ 

@@ -1,0 +1,908 @@
+/* gs308t-apid: REST API for the GS308T's ports. One process, no threads, no dependencies beyond libc. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+#include "api.h"
+#include "upgrade.h"
+
+#define MAX_CONNS 8
+#define MAX_REQUEST 32768       /* headers and body; every VLAN on one port needs about 20 KB */
+#define REQUEST_MS 10000
+#define DRAIN_MS 1000
+#define REPLY_FIRST_MS 300      /* lets a reply go out before the link restarts */
+
+const char *const counter_names[NUM_COUNTERS] = {
+	"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "tx_bytes", "tx_packets", "tx_errors", "tx_dropped",
+};
+
+static struct port_config ports[NUM_PORTS + 1];         /* index 0 unused */
+static struct { bool on; int old; int64_t at; } restart[NUM_PORTS + 1];
+static char token[65], config_path[256];
+static size_t token_len;
+static char firmware[33];
+static int64_t restart_at;      /* 0 = no restart asked for */
+
+static int64_t now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* ---- output buffer ---- */
+
+static char out[400 * 1024];    /* fits all ports with every VLAN tagged */
+static size_t out_len;
+
+__attribute__((format(printf, 1, 2))) static void put(const char *f, ...)
+{
+	va_list a;
+	int n;
+
+	va_start(a, f);
+	n = vsnprintf(out + out_len, sizeof out - out_len, f, a);
+	va_end(a);
+	if (n > 0)
+		out_len += (size_t)n < sizeof out - out_len ? (size_t)n : sizeof out - out_len - 1;
+}
+
+static void put_string(const char *s)
+{
+	put("\"");
+	for (; *s; s++)
+		if (*s == '"' || *s == '\\')
+			put("\\%c", *s);
+		else
+			put("%c", *s);  /* control characters are rejected on input */
+	put("\"");
+}
+
+/* ---- saved settings: one line per port: number, enabled, speed, untagged VLAN, tagged VLANs or "-", name ---- */
+
+static int save(void)
+{
+	char tmp[sizeof config_path + 4];
+	bool ok;
+	FILE *f;
+
+	snprintf(tmp, sizeof tmp, "%s.tmp", config_path);
+	f = fopen(tmp, "we");
+	if (!f)
+		return -errno;
+	for (int p = 1; p <= NUM_PORTS; p++) {
+		const struct port_config *c = &ports[p];
+		const char *sep = "";
+
+		fprintf(f, "%d %d %d %d ", p, c->enabled, c->speed, c->untagged);
+		for (int v = 1; v <= VID_MAX; v++)
+			if (vid_get(c->tagged, v)) {
+				fprintf(f, "%s%d", sep, v);
+				sep = ",";
+			}
+		fprintf(f, "%s %s\n", *sep ? "" : "-", c->name);
+	}
+	ok = !ferror(f) && !fflush(f) && !fsync(fileno(f));
+	ok = !fclose(f) && ok;
+	if (!ok || rename(tmp, config_path) < 0) {
+		int e = errno ? errno : EIO;
+
+		unlink(tmp);
+		return -e;
+	}
+	return 0;
+}
+
+static bool valid_speed(int s) { return s == 0 || s == 10 || s == 100 || s == 1000; }
+static bool valid_vid(int v) { return v >= 1 && v <= VID_MAX; }
+
+static bool parse_line(char *l)
+{
+	struct port_config c = { 0 };
+	int p, en, at = 0;
+	char *q, *end;
+
+	l[strcspn(l, "\n")] = 0;
+	if (sscanf(l, "%d %d %d %d %n", &p, &en, &c.speed, &c.untagged, &at) < 4 || !at || p < 1 || p > NUM_PORTS ||
+	    en < 0 || en > 1 || !valid_speed(c.speed) || !valid_vid(c.untagged))
+		return false;
+	c.enabled = en;
+	q = l + at;
+	if (*q == '-') {
+		q++;
+	} else {
+		do {
+			long v = strtol(q, &end, 10);
+
+			if (end == q || v < 1 || v > VID_MAX || v == c.untagged)
+				return false;
+			vid_set(c.tagged, (int)v);
+			q = end;
+		} while (*q++ == ',');
+		q--;
+	}
+	if (*q != ' ' || strlen(q + 1) >= sizeof c.name)
+		return false;
+	strcpy(c.name, q + 1);
+	ports[p] = c;
+	return true;
+}
+
+static bool load(void)
+{
+	char *l = NULL;
+	size_t cap = 0;
+	bool ok = true;
+	FILE *f;
+
+	for (int p = 1; p <= NUM_PORTS; p++)
+		ports[p] = (struct port_config){ .enabled = true, .untagged = 1 };
+	f = fopen(config_path, "re");
+	if (!f)
+		return errno == ENOENT;
+	while (ok && getline(&l, &cap, f) > 0)
+		ok = parse_line(l);
+	free(l);
+	fclose(f);
+	return ok;
+}
+
+static bool load_token(const char *path)
+{
+	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+	unsigned char r[26];
+	ssize_t n;
+	int f = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (f >= 0) {
+		n = read(f, token, sizeof token - 1);
+		close(f);
+		token[n > 0 ? n : 0] = 0;
+		token[strcspn(token, "\r\n")] = 0;
+		token_len = strlen(token);
+		return token_len >= 16;
+	}
+	if (errno != ENOENT || getrandom(r, sizeof r, 0) != sizeof r)
+		return false;
+	for (size_t i = 0; i < sizeof r; i++)
+		token[i] = abc[r[i] & 31];
+	token_len = sizeof r;
+	f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (f < 0)
+		return false;
+	n = dprintf(f, "%s\n", token);
+	return !fsync(f) && !close(f) && n == (ssize_t)token_len + 1;
+}
+
+/* ---- JSON input: one flat object with known keys ---- */
+
+struct json {
+	const char *p, *end, *error;
+};
+
+static bool fail(struct json *j, const char *e)
+{
+	if (!j->error)
+		j->error = e;
+	return false;
+}
+
+static void space(struct json *j)
+{
+	while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r'))
+		j->p++;
+}
+
+static bool take(struct json *j, char c)
+{
+	space(j);
+	if (j->p >= j->end || *j->p != c)
+		return false;
+	j->p++;
+	return true;
+}
+
+static bool word(struct json *j, const char *w)
+{
+	size_t n = strlen(w);
+
+	space(j);
+	if ((size_t)(j->end - j->p) < n || memcmp(j->p, w, n))
+		return false;
+	j->p += n;
+	return true;
+}
+
+static bool hex4(struct json *j, unsigned *v)
+{
+	*v = 0;
+	if (j->end - j->p < 4)
+		return false;
+	for (int i = 0; i < 4; i++) {
+		int c = (unsigned char)*j->p++;
+
+		if (c >= '0' && c <= '9')
+			c -= '0';
+		else if ((c | 32) >= 'a' && (c | 32) <= 'f')
+			c = (c | 32) - 'a' + 10;
+		else
+			return false;
+		*v = *v << 4 | (unsigned)c;
+	}
+	return true;
+}
+
+/* Length of the valid UTF-8 sequence at s, or 0. */
+static int utf8(const unsigned char *s, size_t n)
+{
+	int len = s[0] < 0x80 ? 1 : s[0] >= 0xc2 && s[0] < 0xe0 ? 2 : s[0] >= 0xe0 && s[0] < 0xf0 ? 3 : s[0] >= 0xf0 && s[0] < 0xf5 ? 4 : 0;
+
+	if (!len || (size_t)len > n)
+		return 0;
+	for (int i = 1; i < len; i++)
+		if ((s[i] & 0xc0) != 0x80)
+			return 0;
+	if ((s[0] == 0xe0 && s[1] < 0xa0) || (s[0] == 0xed && s[1] > 0x9f) || (s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] > 0x8f))
+		return 0;
+	return len;
+}
+
+/* Read a string into o. Control characters are refused, so the result is safe to store and print. */
+static bool string(struct json *j, char *o, size_t size)
+{
+	size_t n = 0;
+
+	if (!take(j, '"'))
+		return fail(j, "expected a string");
+	while (j->p < j->end && *j->p != '"') {
+		unsigned char u[4];
+		unsigned c, d;
+		int len;
+
+		if (*j->p != '\\') {
+			len = utf8((const unsigned char *)j->p, (size_t)(j->end - j->p));
+			if (!len)
+				return fail(j, "text is not valid UTF-8");
+			memcpy(u, j->p, (size_t)len);
+			j->p += len;
+		} else {
+			if (j->end - ++j->p < 1)
+				break;
+			switch (*j->p++) {
+			case '"': c = '"'; break;
+			case '\\': c = '\\'; break;
+			case '/': c = '/'; break;
+			case 'b': case 'f': case 'n': case 'r': case 't': c = 1; break;
+			case 'u':
+				if (!hex4(j, &c))
+					return fail(j, "bad unicode escape");
+				if (c >= 0xd800 && c < 0xdc00) {
+					if (!word(j, "\\u") || !hex4(j, &d) || d < 0xdc00 || d > 0xdfff)
+						return fail(j, "bad unicode escape");
+					c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+				} else if (c >= 0xdc00 && c < 0xe000) {
+					return fail(j, "bad unicode escape");
+				}
+				break;
+			default:
+				return fail(j, "bad escape");
+			}
+			if (c < 0x80) {
+				u[0] = (unsigned char)c; len = 1;
+			} else if (c < 0x800) {
+				u[0] = (unsigned char)(0xc0 | c >> 6); u[1] = (unsigned char)(0x80 | (c & 63)); len = 2;
+			} else if (c < 0x10000) {
+				u[0] = (unsigned char)(0xe0 | c >> 12); u[1] = (unsigned char)(0x80 | (c >> 6 & 63)); u[2] = (unsigned char)(0x80 | (c & 63)); len = 3;
+			} else {
+				u[0] = (unsigned char)(0xf0 | c >> 18); u[1] = (unsigned char)(0x80 | (c >> 12 & 63));
+				u[2] = (unsigned char)(0x80 | (c >> 6 & 63)); u[3] = (unsigned char)(0x80 | (c & 63)); len = 4;
+			}
+		}
+		if (u[0] < 0x20 || u[0] == 0x7f)
+			return fail(j, "text must not contain control characters");
+		if (n + (size_t)len >= size)
+			return fail(j, "text is too long");
+		memcpy(o + n, u, (size_t)len);
+		n += (size_t)len;
+	}
+	o[n] = 0;
+	return take(j, '"') || fail(j, "unfinished string");
+}
+
+static bool vid(struct json *j, int *v)
+{
+	int n = 0;
+
+	space(j);
+	*v = 0;
+	while (j->p < j->end && *j->p >= '0' && *j->p <= '9' && n < 5) {
+		*v = *v * 10 + (*j->p++ - '0');
+		n++;
+	}
+	return (n && valid_vid(*v)) || fail(j, "VLANs must be whole numbers from 1 to 4094");
+}
+
+static bool parse_patch(struct json *j, struct port_config *c)
+{
+	char s[65];
+
+	if (!take(j, '{'))
+		return fail(j, "expected a JSON object");
+	if (!take(j, '}')) {
+		do {
+			space(j);
+			if (!string(j, s, sizeof s))
+				return false;
+			if (!take(j, ':'))
+				return fail(j, "expected ':'");
+			if (!strcmp(s, "enabled")) {
+				if (word(j, "true"))
+					c->enabled = true;
+				else if (word(j, "false"))
+					c->enabled = false;
+				else
+					return fail(j, "enabled must be true or false");
+			} else if (!strcmp(s, "name")) {
+				if (!string(j, c->name, sizeof c->name))
+					return false;
+			} else if (!strcmp(s, "speed")) {
+				if (!string(j, s, sizeof s))
+					return false;
+				if (!strcmp(s, "auto"))
+					c->speed = 0;
+				else if (!strcmp(s, "10") || !strcmp(s, "100") || !strcmp(s, "1000"))
+					c->speed = atoi(s);
+				else
+					return fail(j, "speed must be \\\"auto\\\", \\\"10\\\", \\\"100\\\" or \\\"1000\\\"");
+			} else if (!strcmp(s, "untagged_vlan")) {
+				if (!vid(j, &c->untagged))
+					return false;
+			} else if (!strcmp(s, "tagged_vlans")) {
+				int v;
+
+				memset(c->tagged, 0, sizeof c->tagged);
+				if (!take(j, '['))
+					return fail(j, "tagged_vlans must be a list");
+				if (take(j, ']'))
+					continue;
+				do {
+					if (!vid(j, &v))
+						return false;
+					vid_set(c->tagged, v);
+				} while (take(j, ','));
+				if (!take(j, ']'))
+					return fail(j, "expected ',' or ']'");
+			} else {
+				return fail(j, "unknown field");
+			}
+		} while (take(j, ','));
+		if (!take(j, '}'))
+			return fail(j, "expected ',' or '}'");
+	}
+	space(j);
+	if (j->p != j->end)
+		return fail(j, "unexpected text after the JSON object");
+	if (vid_get(c->tagged, c->untagged))
+		return fail(j, "a VLAN cannot be both tagged and untagged");
+	return true;
+}
+
+/* ---- API ---- */
+
+static void put_port(int p)
+{
+	const struct port_config *c = &ports[p];
+	const char *sep = "";
+	struct port_status s;
+
+	hw_status(p, &s);
+	put("{\"id\":%d,\"config\":{\"enabled\":%s,\"name\":", p, c->enabled ? "true" : "false");
+	put_string(c->name);
+	if (c->speed)
+		put(",\"speed\":\"%d\"", c->speed);
+	else
+		put(",\"speed\":\"auto\"");
+	put(",\"untagged_vlan\":%d,\"tagged_vlans\":[", c->untagged);
+	for (int v = 1; v <= VID_MAX; v++)
+		if (vid_get(c->tagged, v)) {
+			put("%s%d", sep, v);
+			sep = ",";
+		}
+	put("]},\"status\":{\"link\":%s", s.link ? "true" : "false");
+	if (s.speed)
+		put(",\"speed_mbps\":%d", s.speed);
+	if (s.duplex[0]) {
+		put(",\"duplex\":");
+		put_string(s.duplex);
+	}
+	put(",\"counters\":{");
+	for (int i = 0; i < NUM_COUNTERS; i++)
+		put("%s\"%s\":%llu", i ? "," : "", counter_names[i], (unsigned long long)s.counter[i]);
+	put("}}}");
+}
+
+/* Safe to put in JSON: every message is a constant of ours or comes from strerror(). */
+static int error(int code, const char *msg)
+{
+	out_len = 0;
+	put("{\"error\":\"%s\"}", msg);
+	return code;
+}
+
+static int apply(int p, const struct port_config *c)
+{
+	int r = hw_set_vlans(p, c);
+
+	return r ? r : hw_set_up(p, c->enabled);
+}
+
+static int patch_port(int p, const char *body, size_t len)
+{
+	struct json j = { body, body + len, NULL };
+	struct port_config old = ports[p], c = old;
+	int r;
+
+	if (!parse_patch(&j, &c))
+		return error(400, j.error);
+	r = apply(p, &c);
+	if (!r) {
+		ports[p] = c;
+		r = save();
+		if (r)
+			ports[p] = old;
+	}
+	if (r) {
+		/* Put the port back so hardware and saved settings still agree. */
+		int u = apply(p, &old);
+
+		fprintf(stderr, "port %d: %s%s\n", p, strerror(-r), u ? "; could not undo the change" : "");
+		return error(500, strerror(-r));
+	}
+	if (c.speed != old.speed) {
+		if (!restart[p].on)
+			restart[p].old = old.speed;
+		restart[p].on = true;
+		restart[p].at = now_ms() + REPLY_FIRST_MS;
+	}
+	fprintf(stderr, "port %d changed\n", p);
+	put_port(p);
+	return 200;
+}
+
+static void finish_speed(int p)
+{
+	int r = hw_set_speed(p, ports[p].speed);
+
+	restart[p].on = false;
+	if (!r)
+		return;
+	fprintf(stderr, "port %d: speed not changed: %s\n", p, strerror(-r));
+	ports[p].speed = restart[p].old;
+	hw_set_speed(p, ports[p].speed);
+	save();
+}
+
+static int get_system(void)
+{
+	struct timespec t;
+	struct utsname u;
+
+	uname(&u);
+	clock_gettime(CLOCK_BOOTTIME, &t);
+	put("{\"model\":\"GS308T\",\"hostname\":");
+	put_string(u.nodename);
+	put(",\"firmware\":");
+	put_string(firmware);
+	put(",\"kernel\":");
+	put_string(u.release);
+	put(",\"uptime_seconds\":%lld,\"ports\":%d}", (long long)t.tv_sec, NUM_PORTS);
+	return 200;
+}
+
+static int put_upgrade(int code)
+{
+	static const char *const names[] = { "idle", "receiving", "writing", "ready", "failed" };
+	struct upgrade_status s;
+
+	upgrade_poll();
+	upgrade_get(&s);
+	put("{\"state\":\"%s\"", names[s.state]);
+	if (s.version[0])
+		put(",\"version\":\"%s\"", s.version);
+	if (s.slot >= 0)
+		put(",\"slot\":%d", s.slot);
+	if (s.state == UP_WRITING || s.state == UP_READY)
+		put(",\"percent\":%d", s.percent);
+	if (s.error)
+		put(",\"error\":\"%s\"", s.error);
+	put("}");
+	return code;
+}
+
+static int ask_restart(void)
+{
+	upgrade_poll();
+	if (upgrade_busy())
+		return error(409, "an upgrade is in progress");
+	restart_at = now_ms() + REPLY_FIRST_MS;
+	put("{\"restarting\":true}");
+	return 202;
+}
+
+static int route(const char *method, const char *path, const char *body, size_t len)
+{
+	bool get = !strcmp(method, "GET");
+	int p;
+
+	if (!strcmp(path, "/api/v1/system"))
+		return get ? get_system() : error(405, "use GET");
+	if (!strcmp(path, "/api/v1/upgrade"))           /* POST is handled as the upload arrives */
+		return get ? put_upgrade(200) : error(405, "use GET or POST");
+	if (!strcmp(path, "/api/v1/restart"))
+		return !strcmp(method, "POST") ? ask_restart() : error(405, "use POST");
+	if (!strcmp(path, "/api/v1/ports")) {
+		if (!get)
+			return error(405, "use GET");
+		put("[");
+		for (p = 1; p <= NUM_PORTS; p++) {
+			if (p > 1)
+				put(",");
+			put_port(p);
+		}
+		put("]");
+		return 200;
+	}
+	if (!strncmp(path, "/api/v1/ports/", 14)) {
+		p = path[14] - '0';
+		if (p < 1 || p > NUM_PORTS || path[15])
+			return error(404, "port must be 1-8");
+		if (get) {
+			put_port(p);
+			return 200;
+		}
+		return !strcmp(method, "PATCH") ? patch_port(p, body, len) : error(405, "use GET or PATCH");
+	}
+	return error(404, "not found");
+}
+
+/* ---- HTTP ---- */
+
+struct conn {
+	int fd;                 /* -1 = free */
+	bool drain;             /* replied; waiting for the client to close, so the reply is not lost */
+	bool upload;            /* the body goes to upgrade_feed() */
+	int64_t deadline;
+	size_t len, left;
+	char buf[MAX_REQUEST + 1];
+};
+
+static struct conn conns[MAX_CONNS];
+
+static void hang_up(struct conn *c)
+{
+	if (c->upload)
+		upgrade_abort();
+	c->upload = false;
+	close(c->fd);
+	c->fd = -1;
+}
+
+static void reply(struct conn *c, int code)
+{
+	const char *t = code == 200 ? "OK" : code == 202 ? "Accepted" : code == 403 ? "Forbidden" : code == 409 ? "Conflict" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" :
+		code == 405 ? "Method Not Allowed" : code == 413 ? "Content Too Large" : code == 501 ? "Not Implemented" : "Internal Server Error";
+	char h[256];
+	int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n",
+		code, t, out_len, code == 401 ? "WWW-Authenticate: Bearer\r\n" : "");
+	struct iovec v[2] = { { h, (size_t)n }, { out, out_len } };
+	struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+
+	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) & ~O_NONBLOCK);     /* SO_SNDTIMEO limits the wait */
+	while (v[0].iov_len + v[1].iov_len) {
+		ssize_t s = sendmsg(c->fd, &m, MSG_NOSIGNAL);
+
+		if (s <= 0)
+			return hang_up(c);
+		for (int i = 0; i < 2; i++) {
+			size_t k = (size_t)s < v[i].iov_len ? (size_t)s : v[i].iov_len;
+
+			v[i].iov_base = (char *)v[i].iov_base + k;
+			v[i].iov_len -= k;
+			s -= (ssize_t)k;
+		}
+	}
+	shutdown(c->fd, SHUT_WR);
+	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
+	c->drain = true;
+	c->deadline = now_ms() + DRAIN_MS;
+}
+
+static bool authorized(const char *v)
+{
+	unsigned char d = 0;
+
+	if (!v || strncmp(v, "Bearer ", 7))
+		return false;
+	v += 7;
+	if (strlen(v) != token_len)
+		return false;
+	for (size_t i = 0; i < token_len; i++)
+		d |= (unsigned char)(v[i] ^ token[i]);
+	return !d;
+}
+
+/* Pass on part of an upload, and reply once it is complete or refused. */
+static void upload(struct conn *c, const char *p, size_t n)
+{
+	const char *e = NULL;
+	int r = upgrade_feed(p, n, &e);
+
+	c->left -= n;
+	c->deadline = now_ms() + REQUEST_MS;    /* as long as data keeps coming */
+	if (!r && c->left)
+		return;
+	if (!r)
+		r = upgrade_finish(&e);
+	c->upload = false;
+	out_len = 0;
+	reply(c, r ? error(r, e) : put_upgrade(202));
+}
+
+/* Handle the request once it is complete. Returns without replying if more data is needed. */
+static void request(struct conn *c)
+{
+	char *method, *path, *line, *next, *body, *auth = NULL, *end;
+	size_t want = 0, head, have;
+	bool has_length = false, up = !strncmp(c->buf, "POST /api/v1/upgrade ", 21), expect = false;
+	const char *e;
+	int r;
+
+	c->buf[c->len] = 0;
+	out_len = 0;
+	end = memmem(c->buf, c->len, "\r\n\r\n", 4);
+	if (!end) {
+		if (c->len >= MAX_REQUEST)
+			reply(c, error(413, "request is too large"));
+		return;
+	}
+	head = (size_t)(end - c->buf);
+	if (memchr(c->buf, 0, head))
+		return reply(c, error(400, "bad request"));
+	body = end + 4;
+	/* First pass, without changing the buffer: how long is the body? */
+	for (line = strstr(c->buf, "\r\n"); line < end; line = strstr(line + 2, "\r\n")) {
+		if (!strncasecmp(line + 2, "Transfer-Encoding:", 18))
+			return reply(c, error(501, "send Content-Length instead"));
+		if (!strncasecmp(line + 2, "Content-Length:", 15)) {
+			char *q = line + 17;
+			size_t n = 0;
+
+			while (*q == ' ' || *q == '\t')
+				q++;
+			if (has_length || *q < '0' || *q > '9')
+				return reply(c, error(400, "bad Content-Length"));
+			while (*q >= '0' && *q <= '9' && n <= UPGRADE_MAX)
+				n = n * 10 + (size_t)(*q++ - '0');
+			if (n > (up ? UPGRADE_MAX : MAX_REQUEST - head - 4))
+				return reply(c, error(413, "request is too large"));
+			while (*q == ' ' || *q == '\t')
+				q++;
+			if (*q != '\r')
+				return reply(c, error(400, "bad Content-Length"));
+			want = n;
+			has_length = true;
+		}
+	}
+	have = c->len - head - 4;
+	if (have < want && !up)
+		return;
+	*end = 0;
+	next = strstr(c->buf, "\r\n");
+	if (next)
+		*next = 0;
+	method = c->buf;
+	path = strchr(method, ' ');
+	line = path ? strchr(path + 1, ' ') : NULL;
+	if (!line || strncmp(line + 1, "HTTP/1.", 7))
+		return reply(c, error(400, "bad request"));
+	*path++ = 0;
+	*line = 0;
+	while (next) {
+		line = next + 2;
+		next = strstr(line, "\r\n");
+		if (next)
+			*next = 0;
+		if (!strncasecmp(line, "Authorization:", 14)) {
+			auth = line + 14;
+			auth += strspn(auth, " \t");
+		} else if (!strncasecmp(line, "Expect:", 7)) {
+			expect = true;
+		}
+	}
+	if (!authorized(auth))
+		return reply(c, error(401, "missing or wrong token"));
+	if (!up)
+		return reply(c, route(method, path, body, want));
+	upgrade_poll();
+	r = upgrade_begin(want, &e);
+	if (r)
+		return reply(c, error(r, e));
+	c->upload = true;
+	c->left = want;
+	if (expect && have < want && send(c->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25, MSG_NOSIGNAL) != 25)
+		return hang_up(c);
+	upload(c, body, have < want ? have : want);
+}
+
+static void readable(struct conn *c)
+{
+	ssize_t n;
+
+	if (c->drain) {
+		n = recv(c->fd, c->buf, MAX_REQUEST, 0);
+		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
+			hang_up(c);
+		return;
+	}
+	if (c->upload) {
+		n = recv(c->fd, c->buf, c->left < MAX_REQUEST ? c->left : MAX_REQUEST, 0);
+		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
+			hang_up(c);
+		else if (n > 0)
+			upload(c, c->buf, (size_t)n);
+		return;
+	}
+	n = recv(c->fd, c->buf + c->len, MAX_REQUEST - c->len, 0);
+	if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
+		return hang_up(c);
+	if (n > 0) {
+		c->len += (size_t)n;
+		request(c);
+	}
+}
+
+static void accept_one(int l)
+{
+	struct timeval tv = { .tv_sec = 5 };
+	int fd = accept4(l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+	struct conn *c = NULL;
+
+	if (fd < 0)
+		return;
+	for (int i = 0; i < MAX_CONNS; i++)
+		if (conns[i].fd < 0) {
+			c = &conns[i];
+			break;
+		} else if (!conns[i].upload && (!c || conns[i].deadline < c->deadline)) {
+			c = &conns[i];
+		}
+	if (c->fd >= 0)
+		hang_up(c);     /* full: drop the one closest to timing out */
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	c->fd = fd;
+	c->drain = c->upload = false;
+	c->len = 0;
+	c->deadline = now_ms() + REQUEST_MS;
+}
+
+static void read_version(void)
+{
+	FILE *f = fopen("/etc/gs308t-version", "re");
+
+	if (!f || !fgets(firmware, sizeof firmware, f))
+		strcpy(firmware, "unknown");
+	if (f)
+		fclose(f);
+	firmware[strcspn(firmware, "\n")] = 0;
+}
+
+static int listen_on(int port)
+{
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port) };
+	int fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), on = 1, off = 0;
+
+	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) < 0 ||
+	    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) < 0 ||
+	    bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 16) < 0)
+		return -1;
+	return fd;
+}
+
+int main(int argc, char **argv)
+{
+	const char *dir = "/etc/gs308t";
+	char path[256];
+	int o, l, port = 80, r;
+
+	while ((o = getopt(argc, argv, "p:d:")) != -1)
+		if (o == 'p')
+			port = atoi(optarg);
+		else if (o == 'd')
+			dir = optarg;
+		else
+			return 2;
+	signal(SIGPIPE, SIG_IGN);
+	read_version();
+	mkdir(dir, 0755);
+	if (snprintf(path, sizeof path, "%s/token", dir) >= (int)sizeof path || snprintf(config_path, sizeof config_path, "%s/ports", dir) >= (int)sizeof config_path)
+		return 2;
+	if (!load_token(path)) {
+		fprintf(stderr, "%s: unreadable, or shorter than 16 characters\n", path);
+		return 1;
+	}
+	if (!load()) {
+		fprintf(stderr, "%s: unreadable or damaged\n", config_path);
+		return 1;
+	}
+	r = hw_init();
+	if (r) {
+		fprintf(stderr, "cannot reach the kernel: %s\n", strerror(-r));
+		return 1;
+	}
+	for (int p = 1; p <= NUM_PORTS; p++) {
+		r = apply(p, &ports[p]);
+		if (!r && ports[p].speed)
+			r = hw_set_speed(p, ports[p].speed);
+		if (r)
+			fprintf(stderr, "port %d: settings not applied: %s\n", p, strerror(-r));
+	}
+	l = listen_on(port);
+	if (l < 0) {
+		fprintf(stderr, "cannot listen on port %d: %s\n", port, strerror(errno));
+		return 1;
+	}
+	for (int i = 0; i < MAX_CONNS; i++)
+		conns[i].fd = -1;
+	fprintf(stderr, "listening on port %d\n", port);
+	for (;;) {
+		struct pollfd f[MAX_CONNS + 1] = { { .fd = l, .events = POLLIN } };
+		int64_t t = now_ms(), next = t + 60000;
+
+		for (int i = 0; i < MAX_CONNS; i++) {
+			f[i + 1] = (struct pollfd){ .fd = conns[i].fd, .events = POLLIN };
+			if (conns[i].fd >= 0 && conns[i].deadline < next)
+				next = conns[i].deadline;
+		}
+		for (int p = 1; p <= NUM_PORTS; p++)
+			if (restart[p].on && restart[p].at < next)
+				next = restart[p].at;
+		if (restart_at && restart_at < next)
+			next = restart_at;
+		if (upgrade_busy() && t + 1000 < next)
+			next = t + 1000;
+		if (poll(f, MAX_CONNS + 1, next > t ? (int)(next - t) : 0) < 0 && errno != EINTR)
+			return 1;
+		t = now_ms();
+		for (int i = 0; i < MAX_CONNS; i++) {
+			if (conns[i].fd >= 0 && f[i + 1].revents)
+				readable(&conns[i]);
+			if (conns[i].fd >= 0 && conns[i].deadline <= t)
+				hang_up(&conns[i]);
+		}
+		for (int p = 1; p <= NUM_PORTS; p++)
+			if (restart[p].on && restart[p].at <= t)
+				finish_speed(p);
+		upgrade_poll();         /* reaps the writer when it is done */
+		if (restart_at && restart_at <= t) {
+			restart_at = 0;
+			hw_restart();
+		}
+		if (f[0].revents)
+			accept_one(l);
+	}
+}

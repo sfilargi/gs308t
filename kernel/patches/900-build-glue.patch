@@ -1,0 +1,41 @@
+Hook the Realtek Otto MDIO and tag drivers into the build, and let the ethernet driver pull in the page pool it uses.
+---
+--- a/drivers/net/mdio/Makefile	2026-12-14 02:16:32.000000000 -0800
++++ b/drivers/net/mdio/Makefile	2026-12-25 23:13:24.083302033 -0800
+@@ -22,6 +22,8 @@
+ obj-$(CONFIG_MDIO_OCTEON)		+= mdio-octeon.o
+ obj-$(CONFIG_MDIO_REALTEK_RTL9300)	+= mdio-realtek-rtl9300.o
+ obj-$(CONFIG_MDIO_REGMAP)		+= mdio-regmap.o
++obj-$(CONFIG_MDIO_REALTEK_OTTO)	+= mdio-realtek-otto.o
++obj-$(CONFIG_MDIO_REALTEK_OTTO_AUX)	+= mdio-realtek-otto-aux.o
+ obj-$(CONFIG_MDIO_SUN4I)		+= mdio-sun4i.o
+ obj-$(CONFIG_MDIO_THUNDER)		+= mdio-thunder.o
+ obj-$(CONFIG_MDIO_XGENE)		+= mdio-xgene.o
+--- a/include/net/dsa.h	2026-12-14 02:16:32.000000000 -0800
++++ b/include/net/dsa.h	2026-12-25 23:13:24.095301963 -0800
+@@ -55,6 +55,7 @@
+ #define DSA_TAG_PROTO_LAN937X_VALUE		27
+ #define DSA_TAG_PROTO_VSC73XX_8021Q_VALUE	28
+ #define DSA_TAG_PROTO_BRCM_LEGACY_FCS_VALUE	29
++#define DSA_TAG_PROTO_RTL_OTTO_VALUE		30
+ 
+ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
+@@ -87,6 +88,7 @@
+ 	DSA_TAG_PROTO_RZN1_A5PSW	= DSA_TAG_PROTO_RZN1_A5PSW_VALUE,
+ 	DSA_TAG_PROTO_LAN937X		= DSA_TAG_PROTO_LAN937X_VALUE,
+ 	DSA_TAG_PROTO_VSC73XX_8021Q	= DSA_TAG_PROTO_VSC73XX_8021Q_VALUE,
++	DSA_TAG_PROTO_RTL_OTTO		= DSA_TAG_PROTO_RTL_OTTO_VALUE,
+ };
+ 
+ struct dsa_switch;
+--- a/drivers/net/ethernet/realtek/Kconfig	2026-12-25 23:23:16.904679284 -0800
++++ b/drivers/net/ethernet/realtek/Kconfig	2026-12-25 23:23:16.912679248 -0800
+@@ -143,6 +143,7 @@
+ config NET_RTL838X
+ 	tristate "Realtek rtl838x Ethernet MAC support"
+ 	depends on MACH_REALTEK_RTL
++	select PAGE_POOL
+ 	help
+ 	  Say Y here if you want to use the Realtek rtl838x Gbps Ethernet MAC.
+ 

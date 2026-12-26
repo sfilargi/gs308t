@@ -1,0 +1,4 @@
+config BR2_PACKAGE_GS308T_APID
+	bool "gs308t-apid"
+	help
+	  REST API for the switch ports. Source is in /api.

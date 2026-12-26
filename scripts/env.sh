@@ -1,0 +1,11 @@
+# Pinned inputs. Everything is built in Docker; nothing is installed on the host.
+BUILDROOT_VERSION=2026.11
+LINUX_VERSION=6.18.68
+LINUX_SHA256=9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+OPENWRT_COMMIT=b1a5dd519a2a62de7b2103972f7fe102ef279925
+BUILD_IMAGE=gs308t-build:1
+# dev1 is shared, so stay small: override with CPUS=8 MEM=12g when it is idle.
+CPUS=${CPUS:-4}
+MEM=${MEM:-6g}
+VERSION=0.1.0
+SIGN_KEYS=$HOME/.gs308t-signing    # private key; outside the project on purpose

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Port settings and the API token live in their own flash area, so they survive restarts and upgrades.
+D=/etc/gs308t
+start() {
+	mkdir -p $D
+	# If it cannot be read, run without it rather than erase somebody's settings.
+	mount -t jffs2 mtd:settings $D || { echo "settings: flash area not readable; changes will not be kept"; return 1; }
+	[ -e $D/.gs308t ] && return 0
+	echo "settings: first start, clearing the old contents"
+	umount $D
+	n=$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd)
+	flash_eraseall -j -q /dev/mtd$n && mount -t jffs2 mtd:settings $D && touch $D/.gs308t && sync
+}
+case "$1" in
+start) start ;;
+stop) ;;
+*) echo "usage: $0 start"; exit 1 ;;
+esac

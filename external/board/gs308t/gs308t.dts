@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Netgear GS308T v1 with our own flash layout: two equal firmware slots, as the boot loader sees them. */
+#include "rtl8380_netgear_gigabit.dtsi"
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "netgear,gs308t-v1", "realtek,rtl838x-soc";
+	model = "Netgear GS308T v1";
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-0 {
+			color = <LED_COLOR_ID_AMBER>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio1 32 GPIO_ACTIVE_LOW>;
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio1 31 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+	};
+};
+
+/delete-node/ &firmware;
+
+&spi0 {
+	flash@0 {
+		partitions {
+			/delete-node/ partition@f0000;
+			/delete-node/ partition@100000;
+			/delete-node/ partition@1180000;
+
+			partition@e0000 {
+				read-only;      /* the boot loader's own settings: never ours to change */
+			};
+
+			partition@f0000 {
+				label = "sysinfo";      /* which slot to start */
+				reg = <0x00f0000 0x0010000>;
+			};
+
+			partition@100000 {
+				label = "settings";     /* port settings and API token */
+				reg = <0x0100000 0x0100000>;
+			};
+
+			partition@300000 {
+				label = "slot0";
+				reg = <0x0300000 0x0e80000>;
+			};
+
+			partition@1180000 {
+				label = "slot1";
+				reg = <0x1180000 0x0e80000>;
+			};
+		};
+	};
+};

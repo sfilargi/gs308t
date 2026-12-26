@@ -1,0 +1,7 @@
+/dl/
+/src/
+/out/
+/api/gs308t-apid
+/api/test-apid
+__pycache__/
+*.o

@@ -1,0 +1,4 @@
+config BR2_PACKAGE_GS308T_BUTTON
+	bool "gs308t-button"
+	help
+	  Reset button: short press restarts, 10 seconds restores the factory settings. Source is in /button.

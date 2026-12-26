@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_GS308T_PATH/package/gs308t-apid/Config.in"
+source "$BR2_EXTERNAL_GS308T_PATH/package/gs308t-button/Config.in"

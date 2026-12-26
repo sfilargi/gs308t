@@ -77,6 +77,54 @@ def t_power_cut():
             v = VM(); v.wait(b"Starting syslogd"); time.sleep(r.uniform(0, 4)); v.stop(False)
         v = boot(); check(v, NAME); v.stop(); n += 1
     print("  first starts cut and recovered:", n)
+B = "/sys/devices/platform/gpio-sim.0/gpiochip*/sim_gpio0/pull"
+def button(v, down=False):
+    """A pretend button and power light in the emulator, handled by the real program."""
+    v.sh("mount -t configfs c /sys/kernel/config; G=/sys/kernel/config/gpio-sim/t; mkdir -p $G/b; echo 24 > $G/b/num_lines; echo 18003500.gpio-controller > $G/b/label; echo 1 > $G/live")
+    v.sh(f"P=$(echo {B}); up() {{ echo pull-up > $P; }}; down() {{ echo pull-down > $P; }}; {'down' if down else 'up'}")
+    # a light named green:power (64 bytes of name, then its highest brightness)
+    v.sh("exec 5<>/dev/uleds; { printf 'green:power'; head -c 53 /dev/zero; printf '\\0\\0\\0\\001'; } > /tmp/light; cat /tmp/light >&5; L='/sys/class/leds/green:power/brightness'")
+    v.sh("sleep 1; echo 1 > $L"); assert v.sh("cat $L").strip() == "1", v.sh("ls /sys/class/leds")
+    v.sh("/etc/init.d/S30button restart; sleep 1"); assert "gs308t-button" in v.sh("ps"), v.sh("cat /var/log/messages | tail")
+    v.sh("echo mark > /etc/gs308t/ports; echo Rack-2 > /etc/gs308t/hostname; sync"); return v
+def said(v): return v.sh("grep -o 'button: .*' /var/log/messages")
+def gone(v, t=40):      # QEMU ends instead of restarting
+    end = time.time() + t
+    while v.p.poll() is None: assert time.time() < end, f"did not restart: {v.out[-800:]}"; time.sleep(.1)
+def send(v, c): v.p.stdin.write(c.encode() + b"\n"); v.p.stdin.flush()
+def kept(v): assert v.sh("cat /etc/gs308t/ports").strip() == "mark" and v.sh("hostname").strip() == "rack-2" and b"clearing" not in v.out
+def t_press():
+    """Short press: restart, settings stay. Glitches and holding it for less than 10 seconds: nothing."""
+    flash(); v = button(boot())
+    v.sh("for i in 1 2 3 4 5 6 7 8 9 10; do down; up; usleep 150000; done"); assert "press" not in said(v), said(v)
+    o = v.sh("down; for i in $(seq 1 50); do cat $L; usleep 100000; done; up; sleep 1; echo end $(cat $L)"); l = re.findall(r"^[01]$", o, re.M)
+    n = sum(a != b for a, b in zip(l, l[1:])); assert set(l[:12]) == {"1"} and n >= 8 and len(l) == 50 and o.split()[-1] == "1", (n, o)
+    assert "let go early" in said(v) and "factory" not in said(v), said(v)
+    send(v, "down; usleep 200000; up"); gone(v); v = boot(); kept(v); v.stop()
+def t_stuck():
+    """Already down when the program starts: nothing until it is let go, then it works."""
+    flash(); v = button(boot(), True); v.sh("sleep 13"); assert "ready" in said(v) and "press" not in said(v) and "factory" not in said(v), said(v); kept_ports = v.sh("cat /etc/gs308t/ports"); assert "mark" in kept_ports
+    v.sh("up; sleep 1"); assert "press" not in said(v); send(v, "down; usleep 200000; up"); gone(v); v = boot(); kept(v); v.stop()
+def t_reset():
+    """10 seconds: everything is cleared and the switch is as new, with a new identity."""
+    flash(); v = boot(); c, h = cert(v); v.sh("echo 'ssh-ed25519 AAAA other' > /root/.ssh/authorized_keys"); button(v); t = time.time(); send(v, "down"); gone(v); assert time.time() - t > 9.5
+    v = boot(); assert b"clearing the old contents" in v.out; check(v, NAME); assert "No such file" in v.sh("cat /etc/gs308t/ports"); c2, h2 = cert(v); assert len(h2) == 3 and not set(h) & set(h2), (h, h2); v.stop()
+    v = boot(); assert b"clearing" not in v.out; check(v, NAME); v.stop()
+def t_reset_unusable():
+    """The settings area is not mounted, or only for reading: the button still brings the switch back to new."""
+    for how in ("umount /etc/gs308t", "mount -o remount,ro /etc/gs308t"):
+        flash(); v = button(boot()); v.sh(how); send(v, "down"); gone(v); v = boot(); check(v, NAME); assert "No such file" in v.sh("cat /etc/gs308t/ports"); v.stop()
+def t_reset_cut():
+    """Power cut around the moment of the reset: the old settings or a complete reset, never something between."""
+    r = random.Random(int(os.environ.get("SEED", 1))); old = new = 0; end = time.time() + 45
+    while time.time() < end:
+        flash(); v = button(boot()); send(v, "/etc/init.d/S20settings reset; reboot"); time.sleep(r.choice((r.uniform(0, .15), r.uniform(0, 2)))); v.stop(False)
+        if r.random() < .5: v = VM(); v.wait(b"Starting syslogd"); time.sleep(r.uniform(0, 3)); v.stop(False)
+        v = boot()
+        if "mark" in v.sh("cat /etc/gs308t/ports"): old += 1; kept(v)
+        else: new += 1; check(v, NAME)
+        v.stop()
+    print("  resets cut: old settings kept", old, "/ complete reset", new)
 t = time.time()
 try: globals()["t_" + CASE](); print(f"ok   boot {CASE} ({time.time() - t:.0f}s)")
 except Exception as e: print("FAIL boot", CASE, type(e).__name__, traceback.extract_tb(e.__traceback__)[1].line[:300], str(e)[-1500:]); sys.exit(1)

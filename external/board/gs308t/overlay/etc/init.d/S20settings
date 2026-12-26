@@ -14,6 +14,8 @@ netgear_name() {
 
 mac_name() { echo "gs308t-$(sed 's/://g' /sys/class/net/eth0/address | tail -c 7)" | clean; }
 
+erase() { flash_eraseall -j -q /dev/mtd$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd); }
+
 prepare() {
 	mkdir -p $D
 	# If it cannot be read, run without it rather than erase somebody's settings.
@@ -22,8 +24,7 @@ prepare() {
 	echo "settings: first start, clearing the old contents"
 	name=$(netgear_name)
 	umount $D
-	n=$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd)
-	flash_eraseall -j -q /dev/mtd$n && mount -t jffs2 mtd:settings $D || return 1
+	erase && mount -t jffs2 mtd:settings $D || return 1
 	new=1
 }
 
@@ -45,8 +46,18 @@ start() {
 	[ -n "$new" ] && touch $D/.gs308t && sync
 	echo "settings: this switch is $h"
 }
+# Factory reset, called by the reset button just before a restart. Without the mark, the next start clears everything,
+# so a power cut leaves either the old settings or a complete reset.
+reset() {
+	rm -f $D/.gs308t; sync
+	grep -q " $D jffs2 rw" /proc/mounts && [ ! -e $D/.gs308t ] && { echo "settings: will be cleared at the next start"; return 0; }
+	echo "settings: flash area not usable, erasing it now"
+	umount -l $D 2>/dev/null
+	erase
+}
 case "$1" in
 start) start ;;
+reset) reset ;;
 stop) ;;
-*) echo "usage: $0 start"; exit 1 ;;
+*) echo "usage: $0 start|reset"; exit 1 ;;
 esac

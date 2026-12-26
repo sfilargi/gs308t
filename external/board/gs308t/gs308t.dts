@@ -7,8 +7,14 @@
 	compatible = "netgear,gs308t-v1", "realtek,rtl838x-soc";
 	model = "Netgear GS308T v1";
 
+	/* The kernel does not handle the reset button; gs308t-button reads the pin itself. */
+	/delete-node/ keys;
+
 	leds {
 		compatible = "gpio-leds";
+		/* The button's pin can also drive a system LED; make it a normal pin. */
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinmux_disable_sys_led>;
 
 		led-0 {
 			color = <LED_COLOR_ID_AMBER>;

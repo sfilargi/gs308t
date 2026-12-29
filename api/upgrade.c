@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "api.h"
@@ -379,6 +380,7 @@ __attribute__((noreturn)) static void install(const uint8_t *img, size_t size)
 int upgrade_finish(const char **err)
 {
 	const uint8_t *img = up.buf + UPGRADE_HEADER;
+	pid_t parent = getpid();
 	size_t size = up.total - UPGRADE_HEADER;
 	uint8_t d[64];
 
@@ -393,6 +395,9 @@ int upgrade_finish(const char **err)
 	if (up.child < 0)
 		return refuse(500, "cannot start writing", err);
 	if (!up.child) {
+		/* If the API ends, stop too, or its successor could start a second upgrade. Like a power cut, this is safe. */
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
+			_exit(1);
 		for (int fd = 3; fd < 64; fd++)
 			close(fd);
 		install(img, size);

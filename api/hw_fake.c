@@ -49,7 +49,7 @@ const char *hw_version_file(void)
 void hw_restart(void) { call("restart"); }
 
 /* Flash made of files. Like the real thing, writing can only clear bits. FAKE_CUT=n loses power halfway through
- * the n-th erase or write; FAKE_BAD=n makes that one silently store a wrong byte. */
+ * the n-th erase or write; FAKE_BAD=n makes that one silently store a wrong byte. FAKE_SLOW=n makes each take n ms. */
 int hw_flash_open(const char *name, size_t size)
 {
 	char p[256];
@@ -66,9 +66,11 @@ int hw_flash_read(int fd, size_t at, void *buf, size_t n) { return pread(fd, buf
 static int store(int fd, size_t at, unsigned char *b)
 {
 	static int count;
-	const char *cut = getenv("FAKE_CUT"), *bad = getenv("FAKE_BAD");
+	const char *cut = getenv("FAKE_CUT"), *bad = getenv("FAKE_BAD"), *slow = getenv("FAKE_SLOW");
 
 	count++;
+	if (slow)
+		usleep((useconds_t)atoi(slow) * 1000);
 	if (cut && atoi(cut) == count) {
 		if (pwrite(fd, b, FLASH_BLOCK / 2 + 13, (off_t)at)) {}
 		_exit(9);

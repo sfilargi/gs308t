@@ -155,6 +155,11 @@ def t_ssh():
         while b"-000001 login:" not in v.out[at:]: assert time.time() < end, v.out[at:]; time.sleep(.05)       # refused, and asked again
         time.sleep(1); assert b"# " not in v.out[at:], v.out[at:]
     v.stop(False)
+def t_api_restarts():
+    """The API is started again if it ends, but not after it was stopped."""
+    flash(); v = boot(); pid = lambda: v.sh("pidof gs308t-apid").strip(); time.sleep(3); a = pid(); assert a, v.sh("ps; tail /var/log/messages")
+    v.sh("kill -9 $(pidof gs308t-apid); sleep 9"); b = pid(); assert b and b != a and " " not in b, (a, b); assert "ended" in v.sh("grep apid /var/log/messages")
+    v.sh("/etc/init.d/S50api stop; sleep 9"); assert not pid(), v.sh("ps"); v.sh("/etc/init.d/S50api start; sleep 3"); assert pid(); v.sh("/etc/init.d/S50api restart; sleep 4"); assert pid() and " " not in pid(); v.stop()
 t = time.time()
 try: globals()["t_" + CASE](); print(f"ok   boot {CASE} ({time.time() - t:.0f}s)")
 except Exception as e: print("FAIL boot", CASE, type(e).__name__, traceback.extract_tb(e.__traceback__)[1].line[:300], str(e)[-1500:]); sys.exit(1)

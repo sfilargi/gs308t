@@ -3,7 +3,8 @@
 D=/usr/sbin/gs308t-apid; P=/var/run/gs308t-apid.pid
 start() {
 	[ -x $D ] || { echo "api: not installed"; return 0; }
-	start-stop-daemon -S -b -m -p $P -x /bin/sh -- -c "exec $D 2>&1 | logger -t apid"
+	# Started again if it ever ends. An upgrade that was being written ends with it.
+	start-stop-daemon -S -b -m -p $P -x /bin/sh -- -c "while :; do { $D; echo ended; } 2>&1 | logger -t apid; sleep 5; done"
 }
 stop() { start-stop-daemon -K -p $P 2>/dev/null; killall gs308t-apid 2>/dev/null; return 0; }
 case "$1" in

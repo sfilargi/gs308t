@@ -104,6 +104,12 @@ def t_power_cut():
             if st == "ready": assert now == NEW; break
             with Server(): eq(up(GOOD)[0], 202); eq(wait()["state"], "ready"); assert boots() == NEW, cut       # trying again always works
         print("  power cut points survived:", cut - 1)
+def t_api_ends():
+    """The API ends while writing: the writing ends too, so that it cannot get in the way of the next upgrade."""
+    flash()
+    with Server(FAKE_SLOW=100) as s: eq(up(GOOD)[0], 202); time.sleep(.35); eq(req("GET", "upgrade")[1]["state"], "writing"); s.p.kill(); s.p.wait(); time.sleep(.15); a = snap()
+    time.sleep(1); assert snap() == a and boots() == OLD0
+    with Server(): eq(up(GOOD)[0], 202); eq(wait()["state"], "ready"); assert boots() == NEW
 def t_bad_write():
     for n in range(1, 12):
         flash()

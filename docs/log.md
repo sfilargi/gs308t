@@ -56,3 +56,11 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - Verified: boot test `ssh`. The unchanged image refuses root on the serial port with any password, and over SSH refuses
   everything but the right key. The other boot tests replace `/etc/shadow` in their copy to be able to log in.
 - Not solved by this: the boot loader answers on the same serial port and can start or write anything.
+
+### 6. The API was not started again if it ended
+
+- Seen: a crash would have left the switch without its API until a restart. No way to cause a crash is known.
+- Changed: `S50api` starts it again after 5 seconds. The process that writes an upgrade now ends together with the API
+  (`PR_SET_PDEATHSIG` in `api/upgrade.c`): otherwise the new one could start a second upgrade next to it. For the flash
+  this is the same as a power cut, which was safe already.
+- Verified: boot test `api_restarts`, and API test `api_ends`, which fails without the second change.

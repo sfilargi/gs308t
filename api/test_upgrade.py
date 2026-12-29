@@ -78,7 +78,7 @@ def t_interrupted_upload():
             s.close(); time.sleep(.05); eq(req("GET", "upgrade")[1]["error"], "upload was interrupted")
         assert snap() == before
         s = connect(D, PORT); s.sendall(H + b"Expect: 100-continue\r\n\r\n"); eq(s.recv(100), b"HTTP/1.1 100 Continue\r\n\r\n")
-        idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(20)]       # other clients cannot push an upload out
+        idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(70)]       # other clients cannot push an upload out
         for i in range(0, 400, 7): s.sendall(GOOD[i:i+7]); time.sleep(.001)
         s.sendall(GOOD[i+7:]); assert s.recv(9999).startswith(b"HTTP/1.1 202"); eq(wait()["state"], "ready"); assert boots() == NEW
 def t_power_cut():

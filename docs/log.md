@@ -17,3 +17,14 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   AB07D806D2CE741FB886EE50B025BA8B59C36319, with the key taken from buildroot.org and from keyserver.ubuntu.com. The
   tarball all builds so far were made from has the same checksum. A changed tarball stops `fetch.sh` before unpacking.
 - For a new Buildroot version: check the signature of its `.sign` file the same way, then change both lines.
+
+### 2. Anyone on the network could lock others out of the API
+
+- Seen: with all 8 connections in use, a new one replaced the oldest. Eight idle connections pushed out a request that
+  was under way, without a login.
+- Changed: 32 connections. When all are taken, the address with the most loses one, so one computer can only push out
+  its own; a finished handshake counts for more than none (`least_wanted` in `api/main.c`).
+- Verified: test `other_computers_cannot_push_out`, 640 connections from one address around a request from another.
+  Fails with the old code.
+- Still possible: one computer using 32 or more addresses of its own, or one keeping the processor busy with handshakes.
+  The switching itself does not depend on the API.

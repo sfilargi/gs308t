@@ -71,9 +71,9 @@ def t_new_hostname():
     S.terminate(); S.wait(); S = start(); alive()
 def t_stalled_clients():
     c, i, o = hello(); h = o.read(); held = []
-    for n in range(24):
+    for n in range(70):
         s = socket.create_connection(("127.0.0.1", PORT)); s.sendall(h[:n * 20] if n % 2 else h); held.append(s)
-        if n % 6 == 0: alive()
+        if n % 10 == 0: alive()
     alive(); [s.close() for s in held]
 def exchange(change=None):
     """One request, by hand. change(flight, bytearray) may alter what the client sends in each of its three flights."""

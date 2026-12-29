@@ -241,6 +241,7 @@ ssize_t tls_read(int i, void *buf, size_t n)
 
 bool tls_more(int i) { return mbedtls_ssl_get_bytes_avail(&sessions[i].ssl) > 0; }
 bool tls_wants_write(int i) { return sessions[i].wants_write; }
+bool tls_ready(int i) { return mbedtls_ssl_is_handshake_over(&sessions[i].ssl); }
 
 bool tls_write(int i, const void *buf, size_t n, int64_t deadline)
 {

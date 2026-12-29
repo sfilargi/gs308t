@@ -12,6 +12,7 @@ void tls_start(int i, int fd);
 ssize_t tls_read(int i, void *buf, size_t n);   /* bytes, 0 = closed or failed, -1 = nothing yet */
 bool tls_more(int i);                           /* decrypted data is waiting, so poll() would not report it */
 bool tls_wants_write(int i);
+bool tls_ready(int i);                          /* the handshake is complete */
 bool tls_write(int i, const void *buf, size_t n, int64_t deadline);     /* all of it; socket must be blocking */
 void tls_end(int i);                            /* tells the client that nothing was cut off */
 

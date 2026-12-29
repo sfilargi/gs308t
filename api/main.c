@@ -22,7 +22,7 @@
 #include "tls.h"
 #include "upgrade.h"
 
-#define MAX_CONNS 8
+#define MAX_CONNS 32
 #define MAX_REQUEST 32768       /* headers and body; every VLAN on one port needs about 20 KB */
 #define REQUEST_MS 10000
 #define DRAIN_MS 1000
@@ -588,6 +588,7 @@ struct conn {
 	int fd;                 /* -1 = free */
 	bool drain;             /* replied; waiting for the client to close, so the reply is not lost */
 	bool upload;            /* the body goes to upgrade_feed() */
+	struct in6_addr peer;
 	int64_t deadline;
 	size_t len, left;
 	char buf[MAX_REQUEST + 1];
@@ -769,23 +770,47 @@ static void readable(struct conn *c)
 	} while (c->fd >= 0 && !c->drain && tls_more(SLOT(c)));
 }
 
+/* The connection to drop when all are taken: from the address that has the most, counting the new one. So one computer
+ * can only push out its own. After that, one that has not finished the handshake, then the one closest to timing out. */
+static struct conn *least_wanted(const struct in6_addr *new)
+{
+	struct conn *found = NULL;
+	int most = 0;
+
+	for (struct conn *c = conns; c < conns + MAX_CONNS; c++) {
+		int n = !memcmp(&c->peer, new, sizeof *new);
+
+		if (c->upload)
+			continue;       /* there is only one, and it stays */
+		for (int i = 0; i < MAX_CONNS; i++)
+			n += !memcmp(&c->peer, &conns[i].peer, sizeof *new);
+		if (n > most || (n == most && (tls_ready(SLOT(c)) < tls_ready(SLOT(found)) ||
+		    (tls_ready(SLOT(c)) == tls_ready(SLOT(found)) && c->deadline < found->deadline)))) {
+			found = c;
+			most = n;
+		}
+	}
+	return found;
+}
+
 static void accept_one(int l)
 {
+	struct sockaddr_in6 from = { 0 };
+	socklen_t from_len = sizeof from;
 	struct timeval tv = { .tv_sec = 5 };
-	int fd = accept4(l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC), on = 1;
+	int fd = accept4(l, (struct sockaddr *)&from, &from_len, SOCK_NONBLOCK | SOCK_CLOEXEC), on = 1;
 	struct conn *c = NULL;
 
 	if (fd < 0)
 		return;
-	for (int i = 0; i < MAX_CONNS; i++)
-		if (conns[i].fd < 0) {
+	for (int i = 0; i < MAX_CONNS && !c; i++)
+		if (conns[i].fd < 0)
 			c = &conns[i];
-			break;
-		} else if (!conns[i].upload && (!c || conns[i].deadline < c->deadline)) {
-			c = &conns[i];
-		}
-	if (c->fd >= 0)
-		hang_up(c);     /* full: drop the one closest to timing out */
+	if (!c) {
+		c = least_wanted(&from.sin6_addr);
+		hang_up(c);
+	}
+	c->peer = from.sin6_addr;
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);       /* or each reply waits 40 ms for an acknowledgement */
 	c->fd = fd;

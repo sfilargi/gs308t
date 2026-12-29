@@ -8,9 +8,7 @@ K=linux-$LINUX_VERSION.tar.xz
 echo "$LINUX_SHA256  dl/$K" | sha256sum -c -
 B=buildroot-$BUILDROOT_VERSION.tar.xz
 [ -f dl/$B ] || { curl -fsSL -o dl/$B.part "https://buildroot.org/downloads/$B"; mv dl/$B.part dl/$B; }
-curl -fsSL "https://buildroot.org/downloads/$B.sign" -o dl/$B.sign
-want=$(sed -n 's/^SHA256: \([0-9a-f]\{64\}\).*/\1/p' dl/$B.sign | head -1)
-[ -n "$want" ] && echo "$want  dl/$B" | sha256sum -c -
+echo "$BUILDROOT_SHA256  dl/$B" | sha256sum -c -
 [ -d src/buildroot ] || { mkdir -p src/br.tmp; tar -xf dl/$B -C src/br.tmp --strip-components=1; mv src/br.tmp src/buildroot; }
 M=mbedtls-$MBEDTLS_VERSION.tar.bz2
 [ -f dl/$M ] || { curl -fsSL -o dl/$M.part "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/$M"; mv dl/$M.part dl/$M; }

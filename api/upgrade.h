@@ -18,6 +18,8 @@ struct upgrade_status {
 	const char *error;
 };
 
+void upgrade_running(const char *version);      /* older versions than this are refused */
+
 /* These return 0, or an HTTP status with *err set. */
 int upgrade_begin(size_t total, const char **err);
 int upgrade_feed(const void *data, size_t n, const char **err);

@@ -260,6 +260,8 @@ void hw_status(int port, struct port_status *s)
 	}
 }
 
+const char *hw_version_file(void) { return "/etc/gs308t-version"; }
+
 void hw_restart(void)
 {
 	sync();

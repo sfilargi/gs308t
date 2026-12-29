@@ -28,3 +28,12 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   Fails with the old code.
 - Still possible: one computer using 32 or more addresses of its own, or one keeping the processor busy with handshakes.
   The switching itself does not depend on the API.
+
+### 3. Old firmware could be installed again
+
+- Seen: every upgrade file ever signed stays valid, so whoever has the API token could bring back a release with known bugs.
+- Changed: an upgrade with a lower version than the running one is refused with status 409 (`older` in `api/upgrade.c`).
+  The version is part of the signed header. The numbers in it are compared from left to right, including the build time.
+- Verified: test `older_refused`. Installing the same version again still works.
+- To go back on purpose: build the old code with a new, higher `VERSION` and sign that.
+- The switch still falls back to the older firmware in the other slot if the new one is damaged. That is intended.

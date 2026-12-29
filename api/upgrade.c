@@ -4,7 +4,7 @@
  * File: 124-byte header, 64-byte Ed25519 signature of that header, firmware image.
  *   0  8  "GS308TU1"
  *   8 16  board, "gs308t-v1", zero-padded
- *  24 32  version, zero-padded
+ *  24 32  version, zero-padded; must not be older than the running one
  *  56  4  image size, big endian
  *  60 64  SHA-512 of the image
  *
@@ -45,6 +45,35 @@ static struct shared {
 	volatile int slot, done, blocks;
 	char error[96];
 } *sh;
+
+static const char *running = "";
+
+void upgrade_running(const char *version) { running = version; }
+
+/* Compare the numbers in two versions, from left to right: 0.10.0+1 is newer than 0.9.9+2. A missing number is 0. */
+static bool older(const char *a, const char *b)
+{
+	static const char digits[] = "0123456789";
+
+	for (;;) {
+		size_t n, m;
+
+		a += strcspn(a, digits);
+		b += strcspn(b, digits);
+		if (!*a && !*b)
+			return false;
+		a += strspn(a, "0");
+		b += strspn(b, "0");
+		n = strspn(a, digits);
+		m = strspn(b, digits);
+		if (n != m)
+			return n < m;
+		if (memcmp(a, b, n))
+			return memcmp(a, b, n) < 0;
+		a += n;
+		b += n;
+	}
+}
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
@@ -150,6 +179,9 @@ static int check_header(const char **err)
 		up.version[0] = 0;
 		return refuse(400, "bad version", err);
 	}
+	/* The signature of an old release stays valid, and so do its known bugs. */
+	if (older(up.version, running))
+		return refuse(409, "older than the running version", err);
 	return 0;
 }
 

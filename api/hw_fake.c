@@ -39,6 +39,13 @@ void hw_status(int port, struct port_status *s)
 	if (port == 1) { s->link = true; s->speed = 1000; strcpy(s->duplex, "full"); s->counter[0] = 18446744073709551615u; }
 }
 
+const char *hw_version_file(void)
+{
+	static char p[256];
+
+	snprintf(p, sizeof p, "%s/version", getenv("FAKE_DIR"));
+	return p;
+}
 void hw_restart(void) { call("restart"); }
 
 /* Flash made of files. Like the real thing, writing can only clear bits. FAKE_CUT=n loses power halfway through

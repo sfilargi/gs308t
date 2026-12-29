@@ -35,6 +35,7 @@ int hw_set_speed(int port, int speed);  /* restarts the link */
 int hw_set_vlans(int port, const struct port_config *c);
 void hw_status(int port, struct port_status *s);
 void hw_restart(void);
+const char *hw_version_file(void);      /* holds the version that is running */
 
 /* Flash, by partition name. Everything is done in whole erase blocks. */
 #define FLASH_BLOCK 0x10000

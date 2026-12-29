@@ -822,13 +822,14 @@ static void accept_one(int l)
 
 static void read_version(void)
 {
-	FILE *f = fopen("/etc/gs308t-version", "re");
+	FILE *f = fopen(hw_version_file(), "re");
 
 	if (!f || !fgets(firmware, sizeof firmware, f))
 		strcpy(firmware, "unknown");
 	if (f)
 		fclose(f);
 	firmware[strcspn(firmware, "\n")] = 0;
+	upgrade_running(firmware);
 }
 
 static int listen_on(int port)

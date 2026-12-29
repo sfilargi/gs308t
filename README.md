@@ -8,7 +8,7 @@ Use it at your own risk. An image that starts and then crashes does not fall bac
 
 - Ports: on/off, name, speed, VLANs, link state and counters.
 - HTTPS only, on port 443. Each switch makes its own certificate and API token at first start.
-- Signed upgrades (Ed25519), always written to the firmware slot that is not in use.
+- Signed upgrades (Ed25519), always written to the firmware slot that is not in use. Older versions than the running one are refused.
 - SSH with keys only.
 - Reset button: a short press restarts. Holding it for 10 seconds restores the factory settings; the power light blinks from 2 seconds on, and letting go before 10 changes nothing.
 

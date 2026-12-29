@@ -70,6 +70,19 @@ def t_refused():
         for n, (f, want) in cases.items(): c, v = up(f); assert c == want and v["error"] and req("GET", "upgrade")[1]["state"] in ("failed", "idle"), (n, c, v)
         c, v = req("POST", "upgrade", GOOD[:300], token="wrong"); eq(c, 401); assert s.p.poll() is None; assert snap() == before
         eq(up(GOOD)[0], 202); eq(wait()["state"], "ready")     # still works after all that
+def t_older_refused():
+    flash(); before = snap(); run = "0.9.10+202612261852"
+    old = ("0.9.10+202612261851", "0.9.9+202701010000", "0.8.11+202701010000", "0.9", "0", "0.9.10", "x", "00.09.09"); new = ("0.9.10+202612261852", "0.9.10+202612261853", "0.10.0+1", "1", "0.9.11", "00.009.0010+0202612261852", "10.0.0")
+    open(path("version"), "w").write(run + "\n")
+    try:
+        with Server():
+            eq(req("GET", "system")[1]["firmware"], run)
+            for v in old: c, e = up(package(KEY, v, NEW)); assert c == 409 and "older" in e["error"], (v, c, e)
+            assert snap() == before
+        for v in new:
+            flash()
+            with Server(): eq(up(package(KEY, v, NEW))[0], 202); eq(wait()["state"], "ready")
+    finally: os.remove(path("version"))
 def t_interrupted_upload():
     flash(); before = snap(); H = f"POST /api/v1/upgrade HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(GOOD)}\r\n".encode()
     with Server():

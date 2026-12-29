@@ -13,6 +13,8 @@ BR2_TARGET_GENERIC_HOSTNAME="gs308t"
 BR2_TARGET_GENERIC_ISSUE="GS308T custom firmware"
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_GS308T_PATH)/board/gs308t/overlay"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_GS308T_PATH)/board/gs308t/post-image.sh"
+# No password works for root, also not on the serial port: SSH keys only
+# BR2_TARGET_ENABLE_ROOT_LOGIN is not set
 BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
 BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
 # Kernel with the root filesystem built in, so it can run entirely from RAM

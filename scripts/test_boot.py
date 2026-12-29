@@ -6,12 +6,18 @@ KERNEL, ROOTFS, CASE = sys.argv[1:4]; BACKUP = sys.argv[4] if len(sys.argv) > 4 
 D = tempfile.mkdtemp(); FLASH = D + "/flash"; MAC = "02:00:00:00:00:01"; BASE, SIZE = 0x4000000, 0x100000     # the "flash" is a piece of the machine's memory, kept in a file: what was written before a power cut stays
 def flash(settings=b""):
     with open(FLASH, "wb") as f: f.truncate(128 << 20); f.seek(BASE); f.write(settings.ljust(SIZE, b"\xff"))
+def rootfs(**files):
+    """The real root filesystem with some files replaced, for this test only."""
+    def entry(name, data, mode, n): h = "070701" + "%08x" * 13 % (n, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name) + 1, 0); b = h.encode() + name.encode() + b"\0"; b += bytes(-len(b) % 4) + data; return b + bytes(-len(b) % 4)
+    b = open(ROOTFS, "rb").read(); b += bytes(-len(b) % 512); f = tempfile.mktemp(dir=D)
+    open(f, "wb").write(b + b"".join(entry(n, d.encode(), m, i + 9000) for i, (n, (d, m)) in enumerate(files.items())) + entry("TRAILER!!!", b"", 0, 0)); return f
+OPEN = {"etc/shadow": ("root::::::::\n", 0o100600)}      # the tests log in on the serial port; the real image does not allow that
 class VM:
-    def __init__(s):
-        s.out = b""
+    def __init__(s, **files):
+        s.out = b""; root = rootfs(**(files or OPEN))
         s.p = subprocess.Popen(["qemu-system-mips", "-object", f"memory-backend-file,id=mem,size=128M,mem-path={FLASH},share=on", "-M", "malta,memory-backend=mem", "-cpu", "24Kf", "-m", "128", "-nographic", "-vga", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
-            "-kernel", KERNEL, "-initrd", ROOTFS, "-append", f"console=ttyS0 mem=64M@0 mem=63M@0x4100000 phram.phram=settings,{BASE:#x},{SIZE:#x},0x10000",
-            "-netdev", "user,id=n", "-device", f"pcnet,netdev=n,mac={MAC},romfile="], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            "-kernel", KERNEL, "-initrd", root, "-append", f"console=ttyS0 mem=64M@0 mem=63M@0x4100000 phram.phram=settings,{BASE:#x},{SIZE:#x},0x10000",
+            "-netdev", "user,id=n,hostfwd=tcp:127.0.0.1:2222-:22", "-device", f"pcnet,netdev=n,mac={MAC},romfile="], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=s.read, daemon=True).start()
     def read(s):
         while (b := os.read(s.p.stdout.fileno(), 4096)): s.out += b
@@ -125,6 +131,30 @@ def t_reset_cut():
         else: new += 1; check(v, NAME)
         v.stop()
     print("  resets cut: old settings kept", old, "/ complete reset", new)
+def t_ssh():
+    """The image as it is: no login on the serial port, and over SSH only with a key."""
+    import paramiko
+    k = paramiko.ECDSAKey.generate(); flash()
+    v = VM(**{"usr/share/gs308t/authorized_keys": (f"{k.get_name()} {k.get_base64()} test\n", 0o100644), "etc/init.d/S99test": ("#!/bin/sh\nip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0\n", 0o100755)}); v.wait(b"login:")
+    def ssh(auth):
+        end = time.time() + 40
+        while True:
+            try: t = paramiko.Transport(("127.0.0.1", 2222)); t.start_client(timeout=20); break
+            except (OSError, EOFError, paramiko.SSHException):
+                if time.time() > end: raise
+                time.sleep(.5)
+        try: auth(t)
+        except paramiko.SSHException as e: t.close(); return type(e).__name__
+        c = t.open_session(); c.exec_command("id -u; cut -d: -f1,2 /etc/shadow | head -n 1"); o = c.makefile().read().decode(); t.close(); return o
+    o = ssh(lambda t: t.auth_publickey("root", k)); assert o == "0\nroot:*\n", o
+    for a in (lambda t: t.auth_none("root"), lambda t: t.auth_password("root", ""), lambda t: t.auth_password("root", "*"), lambda t: t.auth_publickey("root", paramiko.ECDSAKey.generate())): r = ssh(a); assert r in ("BadAuthenticationType", "AuthenticationException"), r
+    for word in (b"", b"root", b"*"):
+        at = len(v.out); v.p.stdin.write(b"root\n"); v.p.stdin.flush(); end = time.time() + 15
+        while b"assword:" not in v.out[at:]: assert time.time() < end, v.out[at:]; time.sleep(.05)
+        v.p.stdin.write(word + b"\n"); v.p.stdin.flush()
+        while b"-000001 login:" not in v.out[at:]: assert time.time() < end, v.out[at:]; time.sleep(.05)       # refused, and asked again
+        time.sleep(1); assert b"# " not in v.out[at:], v.out[at:]
+    v.stop(False)
 t = time.time()
 try: globals()["t_" + CASE](); print(f"ok   boot {CASE} ({time.time() - t:.0f}s)")
 except Exception as e: print("FAIL boot", CASE, type(e).__name__, traceback.extract_tb(e.__traceback__)[1].line[:300], str(e)[-1500:]); sys.exit(1)

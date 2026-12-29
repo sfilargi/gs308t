@@ -9,7 +9,7 @@ Use it at your own risk. An image that starts and then crashes does not fall bac
 - Ports: on/off, name, speed, VLANs, link state and counters.
 - HTTPS only, on port 443. Each switch makes its own certificate and API token at first start.
 - Signed upgrades (Ed25519), always written to the firmware slot that is not in use. Older versions than the running one are refused.
-- SSH with keys only.
+- SSH with keys only. No password works for root, also not on the serial port.
 - Reset button: a short press restarts. Holding it for 10 seconds restores the factory settings; the power light blinks from 2 seconds on, and letting go before 10 changes nothing.
 
 There is no web page, and only the GS308T v1 is supported. The GS310TP v1 uses the same image marker, so Netgear's updater there may accept this image although it is the wrong one.
@@ -70,7 +70,7 @@ api -X POST https://$NAME/api/v1/restart
 ```sh
 ./scripts/dbuild ./scripts/test-api.sh          # API, TLS and upgrades against a fake switch
 
-docker build -t gs308t-qemu:1 -f docker/Dockerfile.qemu docker
+docker build -t gs308t-qemu:2 -f docker/Dockerfile.qemu docker
 ./scripts/dbuild ./scripts/qemu-kernel.sh       # once
 ./scripts/test-boot.sh                          # first start, reset button and factory reset in QEMU
 ```

@@ -47,3 +47,12 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - Verified: test `slow_readers`, 12 clients that ask for 157 KB and read little or nothing. Old code: no answer for
   anybody else until the test gave up after 80 seconds. New code: at most 0.03 seconds.
 - The test needs small TCP packets. Without them the kernel buffers the whole reply, and the old code passed as well.
+
+### 5. Root had no password on the serial port
+
+- Seen: the image had an empty root password, so opening the case and connecting a serial cable gave a root shell. SSH was
+  not affected: it takes keys only.
+- Changed: the root password is locked (`BR2_TARGET_ENABLE_ROOT_LOGIN` off). The start messages are still shown.
+- Verified: boot test `ssh`. The unchanged image refuses root on the serial port with any password, and over SSH refuses
+  everything but the right key. The other boot tests replace `/etc/shadow` in their copy to be able to log in.
+- Not solved by this: the boot loader answers on the same serial port and can start or write anything.

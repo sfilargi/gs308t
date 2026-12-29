@@ -13,8 +13,9 @@ ssize_t tls_read(int i, void *buf, size_t n);   /* bytes, 0 = closed or failed, 
 bool tls_more(int i);                           /* decrypted data is waiting, so poll() would not report it */
 bool tls_wants_write(int i);
 bool tls_ready(int i);                          /* the handshake is complete */
-bool tls_write(int i, const void *buf, size_t n, int64_t deadline);     /* all of it; socket must be blocking */
-void tls_end(int i);                            /* tells the client that nothing was cut off */
+/* Bytes, 0 = failed, -1 = not now: wait until the socket is writable and call it again with the same data. */
+ssize_t tls_write(int i, const void *buf, size_t n);
+ssize_t tls_end(int i);                         /* tells the client that nothing was cut off; 1 = done, else as above */
 
 /* Replace a file so that a power cut leaves the old one or the new one. */
 bool write_file(const char *path, const void *data, size_t n, int mode);

@@ -243,19 +243,17 @@ bool tls_more(int i) { return mbedtls_ssl_get_bytes_avail(&sessions[i].ssl) > 0;
 bool tls_wants_write(int i) { return sessions[i].wants_write; }
 bool tls_ready(int i) { return mbedtls_ssl_is_handshake_over(&sessions[i].ssl); }
 
-bool tls_write(int i, const void *buf, size_t n, int64_t deadline)
+static ssize_t written(int i, int r, int done)
 {
-	const unsigned char *p = buf;
-
-	while (n) {
-		int r = mbedtls_ssl_write(&sessions[i].ssl, p, n);
-
-		if (r <= 0 || now_ms() > deadline)
-			return false;
-		p += r;
-		n -= (size_t)r;
-	}
-	return true;
+	sessions[i].wants_write = r == MBEDTLS_ERR_SSL_WANT_WRITE;
+	return sessions[i].wants_write ? -1 : r < 0 ? 0 : done;
 }
 
-void tls_end(int i) { mbedtls_ssl_close_notify(&sessions[i].ssl); }
+ssize_t tls_write(int i, const void *buf, size_t n)
+{
+	int r = mbedtls_ssl_write(&sessions[i].ssl, buf, n);
+
+	return written(i, r, r);
+}
+
+ssize_t tls_end(int i) { return written(i, mbedtls_ssl_close_notify(&sessions[i].ssl), 1); }

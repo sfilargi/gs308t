@@ -14,7 +14,6 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -591,6 +590,8 @@ struct conn {
 	struct in6_addr peer;
 	int64_t deadline;
 	size_t len, left;
+	char *reply;            /* being sent, if not NULL */
+	size_t reply_len, sent;
 	char buf[MAX_REQUEST + 1];
 };
 
@@ -602,8 +603,33 @@ static void hang_up(struct conn *c)
 	if (c->upload)
 		upgrade_abort();
 	c->upload = false;
+	free(c->reply);
+	c->reply = NULL;
 	close(c->fd);
 	c->fd = -1;
+}
+
+/* Send as much of the reply as the client takes. The rest follows when poll() says so: others must not have to wait. */
+static void writable(struct conn *c)
+{
+	ssize_t n;
+
+	while (c->sent < c->reply_len) {
+		n = tls_write(SLOT(c), c->reply + c->sent, c->reply_len - c->sent);
+		if (n == 0)
+			return hang_up(c);
+		if (n < 0)
+			return;
+		c->sent += (size_t)n;
+	}
+	n = tls_end(SLOT(c));
+	if (n < 0)
+		return;
+	free(c->reply);
+	c->reply = NULL;
+	shutdown(c->fd, SHUT_WR);
+	c->drain = true;
+	c->deadline = now_ms() + DRAIN_MS;
 }
 
 static void reply(struct conn *c, int code)
@@ -611,18 +637,18 @@ static void reply(struct conn *c, int code)
 	const char *t = code == 200 ? "OK" : code == 202 ? "Accepted" : code == 403 ? "Forbidden" : code == 409 ? "Conflict" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" :
 		code == 405 ? "Method Not Allowed" : code == 413 ? "Content Too Large" : code == 501 ? "Not Implemented" : "Internal Server Error";
 	char h[256];
-	int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n",
+	size_t n = (size_t)snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n",
 		code, t, out_len, code == 401 ? "WWW-Authenticate: Bearer\r\n" : "");
-	int64_t until = now_ms() + REPLY_MS;
 
-	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) & ~O_NONBLOCK);     /* SO_SNDTIMEO limits the wait */
-	if (!tls_write(SLOT(c), h, (size_t)n, until) || !tls_write(SLOT(c), out, out_len, until))
+	c->reply = malloc(n + out_len);
+	if (!c->reply)
 		return hang_up(c);
-	tls_end(SLOT(c));
-	shutdown(c->fd, SHUT_WR);
-	fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
-	c->drain = true;
-	c->deadline = now_ms() + DRAIN_MS;
+	memcpy(c->reply, h, n);
+	memcpy(c->reply + n, out, out_len);
+	c->reply_len = n + out_len;
+	c->sent = 0;
+	c->deadline = now_ms() + REPLY_MS;
+	writable(c);
 }
 
 static bool authorized(const char *v)
@@ -737,8 +763,8 @@ static void request(struct conn *c)
 		return reply(c, error(r, e));
 	c->upload = true;
 	c->left = want;
-	if (expect && have < want && !tls_write(SLOT(c), "HTTP/1.1 100 Continue\r\n\r\n", 25, now_ms() + REPLY_MS))
-		return hang_up(c);
+	if (expect && have < want && tls_write(SLOT(c), "HTTP/1.1 100 Continue\r\n\r\n", 25) != 25)
+		return hang_up(c);      /* so few bytes always fit, unless the client does not read at all */
 	upload(c, body, have < want ? have : want);
 }
 
@@ -767,7 +793,7 @@ static void readable(struct conn *c)
 			c->len += (size_t)n;
 			request(c);
 		}
-	} while (c->fd >= 0 && !c->drain && tls_more(SLOT(c)));
+	} while (c->fd >= 0 && !c->reply && !c->drain && tls_more(SLOT(c)));
 }
 
 /* The connection to drop when all are taken: from the address that has the most, counting the new one. So one computer
@@ -797,7 +823,6 @@ static void accept_one(int l)
 {
 	struct sockaddr_in6 from = { 0 };
 	socklen_t from_len = sizeof from;
-	struct timeval tv = { .tv_sec = 5 };
 	int fd = accept4(l, (struct sockaddr *)&from, &from_len, SOCK_NONBLOCK | SOCK_CLOEXEC), on = 1;
 	struct conn *c = NULL;
 
@@ -811,7 +836,6 @@ static void accept_one(int l)
 		hang_up(c);
 	}
 	c->peer = from.sin6_addr;
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);       /* or each reply waits 40 ms for an acknowledgement */
 	c->fd = fd;
 	tls_start(SLOT(c), fd);
@@ -919,7 +943,7 @@ int main(int argc, char **argv)
 		t = now_ms();
 		for (int i = 0; i < MAX_CONNS; i++) {
 			if (conns[i].fd >= 0 && f[i + 1].revents)
-				readable(&conns[i]);
+				(conns[i].reply ? writable : readable)(&conns[i]);
 			if (conns[i].fd >= 0 && conns[i].deadline <= t)
 				hang_up(&conns[i]);
 		}

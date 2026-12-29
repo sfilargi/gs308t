@@ -37,3 +37,13 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - Verified: test `older_refused`. Installing the same version again still works.
 - To go back on purpose: build the old code with a new, higher `VERSION` and sign that.
 - The switch still falls back to the older firmware in the other slot if the new one is damaged. That is intended.
+
+### 4. A client that does not read could freeze the API
+
+- Seen: replies were sent with a blocking socket, so everybody waited for the slowest reader. The time limit was only
+  checked between pieces of 4 KB. Needs the API token and a long reply.
+- Changed: each connection keeps its own reply and sends it when the socket has room (`writable` in `api/main.c`). The
+  limit of 10 seconds now covers the whole reply.
+- Verified: test `slow_readers`, 12 clients that ask for 157 KB and read little or nothing. Old code: no answer for
+  anybody else until the test gave up after 80 seconds. New code: at most 0.03 seconds.
+- The test needs small TCP packets. Without them the kernel buffers the whole reply, and the old code passed as well.

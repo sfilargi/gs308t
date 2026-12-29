@@ -99,6 +99,30 @@ def t_other_computers_cannot_push_out():
     # one address against itself: a finished handshake counts for more than none
     s = connect(D, PORT, source=other); s.sendall(whole[:30]); flood(200); s.sendall(whole[30:]); assert s.recv(99).startswith(b"HTTP/1.1 200"); s.close()
     [s.close() for s in idle]
+def t_slow_readers():
+    """Clients that ask for much and read little or nothing: nobody else has to wait, and they are cut off in time.
+    Small packets, or the kernel buffers the whole reply and nothing is tested."""
+    b = json.dumps({"untagged_vlan": 1, "tagged_vlans": list(range(2, 4095))}, separators=(",", ":"))
+    for p in range(1, 9): eq(patch(b, p)[0], 200)
+    ask = f"GET /api/v1/ports HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode(); held = []; t = time.time()
+    for n in range(12):
+        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048); s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 536); s.bind(("127.0.0.3", 0)); s.connect(("127.0.0.1", PORT)); s = context(D).wrap_socket(s, server_hostname="gs308t"); s.sendall(ask); held.append(s)
+    slowest = 0; got = 0; open_ = True
+    while time.time() - t < 13:
+        a = time.time(); eq(req("GET", "/api/v1/system")[0], 200); slowest = max(slowest, time.time() - a)
+        try: got += len(held[0].recv(200)) if open_ else 0      # this one keeps reading a little
+        except (OSError, ssl.SSLError): open_ = False
+        time.sleep(.05)
+    assert slowest < 1, slowest
+    full = raw(ask); eq(len(json.loads(full.partition(b"\r\n\r\n")[2])), 8); assert 0 < got < len(full) / 2, got
+    for s in held[1:]:
+        s.settimeout(5); n = 0
+        try:
+            while (x := s.recv(65536)): n += len(x)
+        except (OSError, ssl.SSLError): pass
+        assert n < len(full), "never cut off"; s.close()
+    for p in range(1, 9): eq(patch({"tagged_vlans": []}, p)[0], 200)
+    print(f"  longest wait for others: {slowest:.2f}s; slow reader got {got} of {len(full)} bytes")
 def t_random():
     r = random.Random(PORT); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 25; n = 0
     whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good

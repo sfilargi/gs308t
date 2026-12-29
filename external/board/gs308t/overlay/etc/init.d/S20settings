@@ -2,6 +2,7 @@
 # Port settings, API token, certificate, SSH keys and hostname live in their own flash area, so they survive restarts and upgrades.
 D=/etc/gs308t
 KEYS=/usr/share/gs308t/authorized_keys          # built into the image, so a new switch can be reached without a serial cable
+ID=/usr/share/gs308t/install-id                 # a secret number, the same in all images from one builder
 
 # Whatever goes in, a valid hostname or nothing comes out.
 clean() { tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-*//' | cut -c1-40 | sed 's/-*$//'; }
@@ -14,13 +15,28 @@ netgear_name() {
 
 mac_name() { echo "gs308t-$(sed 's/://g' /sys/class/net/eth0/address | tail -c 7)" | clean; }
 
-erase() { flash_eraseall -j -q /dev/mtd$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd); }
+mtd() { echo /dev/mtd$(sed -n "s/^mtd\([0-9]*\):.*\"$1\"$/\1/p" /proc/mtd); }
+
+erase() { flash_eraseall -j -q $(mtd settings); }
+
+our_firmware() { dd if=$(mtd $1) bs=64 count=1 2>/dev/null | tail -c 32 | grep -q '^gs308t custom'; }
+
+# The mark says that these are our settings. Whoever had the switch before could have put one there, with their own SSH key.
+# So it must hold the secret number; or else both slots must hold our firmware, as after an upgrade from version 0.3.2 or older,
+# which had an empty mark, or from firmware built elsewhere. While Netgear's is still in one of them, this is the first start.
+ours() {
+	[ -e $D/.gs308t ] || return 1
+	cmp -s $ID $D/.gs308t && return 0
+	our_firmware slot0 && our_firmware slot1 || return 1
+	keep $D/.gs308t < $ID
+	return 0
+}
 
 prepare() {
 	mkdir -p $D
 	# If it cannot be read, run without it rather than erase somebody's settings.
 	mount -t jffs2 mtd:settings $D || { echo "settings: flash area not readable; changes will not be kept"; return 1; }
-	[ -e $D/.gs308t ] && return 0
+	ours && return 0
 	echo "settings: first start, clearing the old contents"
 	name=$(netgear_name)
 	umount $D
@@ -43,7 +59,7 @@ start() {
 	hostname "$h"; echo "$h" > /etc/hostname
 	sed -i "s/^127\.0\.1\.1.*/127.0.1.1	$h/" /etc/hosts
 	# Last, so that a first start cut short by a power failure is done again
-	[ -n "$new" ] && touch $D/.gs308t && sync
+	[ -n "$new" ] && keep $D/.gs308t < $ID
 	echo "settings: this switch is $h"
 }
 # Factory reset, called by the reset button just before a restart. Without the mark, the next start clears everything,

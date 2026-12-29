@@ -28,6 +28,8 @@ mkdir -p local && cp ~/.ssh/id_ed25519.pub local/authorized_keys
 
 `keygen.sh` replaces `api/pubkey.h`. Without that step your switches would only accept upgrades signed by this repository's owner. Back up the private key: without it, there are no more upgrades through the API.
 
+The first build also makes `local/install-id`, a secret number that tells your own settings from ones left in the flash by somebody else.
+
 The images contain your public SSH keys, so whoever installs them gives you root access. That is why no ready-made images are published here.
 
 This makes two files in `out/`:

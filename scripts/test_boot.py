@@ -160,6 +160,20 @@ def t_api_restarts():
     flash(); v = boot(); pid = lambda: v.sh("pidof gs308t-apid").strip(); time.sleep(3); a = pid(); assert a, v.sh("ps; tail /var/log/messages")
     v.sh("kill -9 $(pidof gs308t-apid); sleep 9"); b = pid(); assert b and b != a and " " not in b, (a, b); assert "ended" in v.sh("grep apid /var/log/messages")
     v.sh("/etc/init.d/S50api stop; sleep 9"); assert not pid(), v.sh("ps"); v.sh("/etc/init.d/S50api start; sleep 3"); assert pid(); v.sh("/etc/init.d/S50api restart; sleep 4"); assert pid() and " " not in pid(); v.stop()
+def t_planted():
+    """Somebody else's settings with our mark, a key and a token are cleared, unless this switch has been upgraded from our own older firmware."""
+    plant = lambda v, mark: v.sh(f"echo 'ssh-ed25519 AAAA other' > /root/.ssh/authorized_keys; echo planted > /etc/gs308t/token; printf '{mark}' > /etc/gs308t/.gs308t; sync")
+    mark = lambda v: v.sh("cat /etc/gs308t/.gs308t").strip()
+    flash(); v = boot(); own = mark(v); assert re.fullmatch("[0-9a-f]{32}", own), own
+    for m in ("", "0" * 32, own[:-1]):
+        plant(v, m); v.stop(); v = boot(); assert b"clearing the old contents" in v.out, m; check(v, NAME); assert "planted" not in v.sh("cat /etc/gs308t/token") and mark(v) == own
+    # pretend firmware slots, since the emulator has none
+    v.sh(r"""S=$(sed -n 's/^mtd\([0-9]*\):.*"settings"$/\1/p' /proc/mtd); mkdir /tmp/f; ln -s /dev/mtd$S /tmp/f/mtd$S; { cat /proc/mtd; echo 'mtd8: 1 1 "slot0"'; echo 'mtd9: 1 1 "slot1"'; } > /tmp/f/list; sed 's#/proc/mtd#/tmp/f/list#; s#/dev/mtd#/tmp/f/mtd#' /etc/init.d/S20settings > /tmp/s""")
+    ours, netgear = "gs308t custom", "vmlinux"; slot = lambda n, name: v.sh(f"{{ head -c 32 /dev/zero; printf '{name}'; head -c 99 /dev/zero; }} > /tmp/f/mtd{n}")
+    for a, b, kept in ((netgear, ours, False), (ours, netgear, False), (ours, ours, True)):
+        slot(8, a); slot(9, b); plant(v, ""); v.sh("umount /etc/gs308t"); o = v.sh("sh /tmp/s start"); assert ("clearing" not in o) == kept, (a, b, o)
+        assert ("other" in v.sh("cat /root/.ssh/authorized_keys")) == kept and mark(v) == own, (a, b, mark(v))
+    v.stop(); v = boot(); assert b"clearing" not in v.out and "other" in v.sh("cat /root/.ssh/authorized_keys"); v.stop()       # the mark is up to date now
 t = time.time()
 try: globals()["t_" + CASE](); print(f"ok   boot {CASE} ({time.time() - t:.0f}s)")
 except Exception as e: print("FAIL boot", CASE, type(e).__name__, traceback.extract_tb(e.__traceback__)[1].line[:300], str(e)[-1500:]); sys.exit(1)

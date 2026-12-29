@@ -64,3 +64,17 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   (`PR_SET_PDEATHSIG` in `api/upgrade.c`): otherwise the new one could start a second upgrade next to it. For the flash
   this is the same as a power cut, which was safe already.
 - Verified: boot test `api_restarts`, and API test `api_ends`, which fails without the second change.
+
+### 7. The first start trusted settings left by somebody else
+
+- Seen: settings with the file `.gs308t` in them were taken as ours. Whoever had the switch before could leave them there
+  with an SSH key and an API token of their own.
+- Changed: `.gs308t` must hold the secret number from `local/install-id`, which is made at the first build and is part of
+  every image. Otherwise the settings are cleared.
+- Upgrades keep the settings, also from 0.3.2 and older (empty `.gs308t`) and from builds with another number: then both
+  slots hold our firmware, which is accepted too, and the number is updated. All upgrade files since 0.1.0 have the name
+  this looks for.
+- Verified: boot test `planted`, and all boot tests, including power cuts. The two slots are only pretended there: the
+  emulator has none. Not yet tried on the switch.
+- Not solved by this: the kernel still has to read the old settings area once, for the name set in Netgear's web page. And
+  whoever could also change the firmware in the other slot could make it look like ours.

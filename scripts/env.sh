@@ -9,7 +9,7 @@ BUILD_IMAGE=gs308t-build:1
 # Small, so that a shared build machine stays usable: override with CPUS=8 MEM=12g when it is idle.
 CPUS=${CPUS:-4}
 MEM=${MEM:-6g}
-VERSION=0.3.2
+VERSION=0.3.3
 SIGN_KEYS=$HOME/.gs308t-signing    # private key; outside the project on purpose
 MBEDTLS_VERSION=3.6.7
 MBEDTLS_SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6

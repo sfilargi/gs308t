@@ -85,3 +85,7 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   on the switch.
 - Decided: keep it and document it in the README. The reset is the only way back in without a serial cable after removing
   the wrong key. A key is taken away for good by building and installing an image without it.
+
+### Version 0.3.3
+
+- Contains 1 to 8. Tested in the emulator only, not yet installed on the switch. The API of 0.3.3 refuses older versions.

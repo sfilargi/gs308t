@@ -30,6 +30,8 @@ mkdir -p local && cp ~/.ssh/id_ed25519.pub local/authorized_keys
 
 The first build also makes `local/install-id`, a secret number that tells your own settings from ones left in the flash by somebody else.
 
+To take away a key for good, remove it from `local/authorized_keys` as well, and install a new image: a factory reset brings back the keys that are built into the image, so that you cannot lock yourself out.
+
 The images contain your public SSH keys, so whoever installs them gives you root access. That is why no ready-made images are published here.
 
 This makes two files in `out/`:

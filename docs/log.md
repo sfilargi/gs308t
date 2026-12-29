@@ -78,3 +78,10 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   emulator has none. Not yet tried on the switch.
 - Not solved by this: the kernel still has to read the old settings area once, for the name set in Netgear's web page. And
   whoever could also change the firmware in the other slot could make it look like ours.
+
+### 8. A factory reset brings back SSH keys that were removed
+
+- Seen: whoever can press the button and has a key that is built into the image gets back in, also if that key was removed
+  on the switch.
+- Decided: keep it and document it in the README. The reset is the only way back in without a serial cable after removing
+  the wrong key. A key is taken away for good by building and installing an image without it.

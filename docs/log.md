@@ -89,3 +89,14 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 ### Version 0.3.3
 
 - Contains 1 to 8. Tested in the emulator only, not yet installed on the switch. The API of 0.3.3 refuses older versions.
+
+## 2026-12-29: licence changed to AGPL-3.0
+
+- Decided by the owner: AGPL-3.0 (only this version) in place of GPL-2.0, for everything written for this project.
+- Not changed: `kernel/` and the device tree. The patches are made from GPL-2.0 kernel code of others, and the device tree
+  is built from OpenWrt's, so neither can be put under the AGPL. The GPL-2.0 text moved to `kernel/LICENSE`.
+- Fits with the libraries in the API: Mbed TLS (Apache-2.0 or GPL-2.0-or-later) and Monocypher (BSD or CC0). The kernel,
+  BusyBox and Dropbear are separate programs in the same image and keep their own licences.
+- What was published before under GPL-2.0 stays available under it.
+- `LICENSE` is the FSF's text; gnu.org did not answer, so it was compared with the copies from GitHub, SPDX and two large
+  projects: same wording in all.

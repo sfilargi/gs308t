@@ -94,7 +94,12 @@ Given a backup of a Netgear settings area, `test-boot.sh` also tests power cuts.
 
 ## Credits and licences
 
-This project is under the GNU General Public License, version 2 (see [LICENSE](LICENSE)), except for files that name another licence.
+This project is under the GNU Affero General Public License, version 3 only (see [LICENSE](LICENSE)), except for:
+
+- `kernel/` and the device tree `external/board/gs308t/gs308t.dts`: they are part of the Linux kernel, and stay under its licence, GPL-2.0 (see [kernel/LICENSE](kernel/LICENSE)), or what the file itself says.
+- `api/vendor`, see below.
+
+Versions up to 0.3.3 were published under GPL-2.0.
 
 The switch drivers and most kernel patches come from [OpenWrt](https://openwrt.org) (GPL-2.0); nothing of its userland is used. `api/vendor` is [Monocypher](https://monocypher.org), under its own licence. TLS is [Mbed TLS](https://github.com/Mbed-TLS/mbedtls).
 

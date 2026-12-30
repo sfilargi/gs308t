@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 /* Reset button: a short press restarts, holding it for 10 seconds restores the factory settings.
  * Separate from the API, so that it still works when nothing else does. */
 #include <errno.h>

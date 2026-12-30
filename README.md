@@ -20,17 +20,18 @@ Needs Docker; nothing is installed on the host. The sources are downloaded and c
 
 ```sh
 ./scripts/dbuild ./scripts/fetch.sh             # sources and patched kernel
-./scripts/keygen.sh                             # your own signing key, kept in ~/.gs308t-signing
 mkdir -p local && cp ~/.ssh/id_ed25519.pub local/authorized_keys
+echo https://bao.example:8200 > local/openbao    # your OpenBao server
+./scripts/keygen.sh                             # once: your own signing key, stored in OpenBao
 ./scripts/dbuild ./scripts/build.sh all
 ./scripts/sign.sh
 ```
 
-`keygen.sh` replaces `api/pubkey.h`. Without that step your switches would only accept upgrades signed by this repository's owner. Back up the private key: without it, there are no more upgrades through the API.
+`keygen.sh` replaces `api/pubkey.h`. Without that step your switches would only accept upgrades signed by this repository's owner.
 
 The first build also makes `local/install-id`, a secret number that tells your own settings from ones left in the flash by somebody else.
 
-To take away a key for good, remove it from `local/authorized_keys` as well, and install a new image: a factory reset brings back the keys that are built into the image, so that you cannot lock yourself out.
+To take away an SSH key for good, remove it from `local/authorized_keys` as well, and install a new image: a factory reset brings back the keys that are built into the image, so that you cannot lock yourself out.
 
 The images contain your public SSH keys, so whoever installs them gives you root access. That is why no ready-made images are published here.
 
@@ -38,6 +39,18 @@ This makes two files in `out/`:
 
 - `gs308t-install-<version>.bix` for a switch that still runs Netgear firmware
 - `gs308t-<version>.upgrade` for a switch that already runs this firmware
+
+### Signing key
+
+| | |
+|---|---|
+| Place | [OpenBao](https://openbao.org), `secret/gs308t/upgrade-signing`, field `private_key_pem` (KV version 2). Nowhere else |
+| Address of the server | `local/openbao`, not in git |
+| Token | `~/.bao-token`, or the file named in `BAO_TOKEN_FILE`; not in git |
+| Used by | `keygen.sh` creates it and refuses to replace it; `sign.sh` reads it into the memory of a container without network |
+| Public half | `api/pubkey.h` |
+
+Without the private key there are no more upgrades through the API, so back up OpenBao.
 
 ## Install
 

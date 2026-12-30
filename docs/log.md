@@ -100,3 +100,15 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - What was published before under GPL-2.0 stays available under it.
 - `LICENSE` is the FSF's text; gnu.org did not answer, so it was compared with the copies from GitHub, SPDX and two large
   projects: same wording in all.
+
+## 2026-12-29: signing key moved to OpenBao
+
+- Decided by the owner: the private key that signs upgrades is kept in OpenBao, not in the home directory.
+- Place: `secret/gs308t/upgrade-signing`, field `private_key_pem`. The server's address is in `local/openbao` (not in git,
+  because this repository is public), the token in `~/.bao-token`. The README has the details.
+- Changed: `keygen.sh` stores a new key there and refuses to replace one; `sign.sh` reads it from there. The key goes
+  through a pipe into the memory of a container without network, and is never written to a disk.
+- The existing key was moved, not replaced: switches keep accepting upgrades. Checked: the copy read back is identical and
+  fits `api/pubkey.h`, and 0.3.2 signed again with it is the same file, byte for byte. After that `~/.gs308t-signing` was
+  removed, so OpenBao has the only copy.
+- Tested with a throwaway OpenBao server: new key, second key refused, signing, no key, wrong token, no server, no address.

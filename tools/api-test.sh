@@ -10,7 +10,7 @@ echo "== wrong certificate"; curl -sS --noproxy '*' -m 5 --resolve $NAME:443:$IP
 echo "== no token"; curl -sS --noproxy '*' -m 5 --cacert switch.crt --resolve $NAME:443:$IP -w ' [HTTP %{http_code}]\n' $U/ports
 echo "== system"; api $U/system
 echo "== port 1"; api $U/ports/1
-echo "== all ports"; api $U/ports | grep -aoE '"id":[0-9]|"link":(true|false)|HTTP.*s' | tr '\n' ' '; echo
+echo "== all ports"; api $U/ports | grep -aoE '"id":"[0-9]"|"link":(true|false)|HTTP.*s' | tr '\n' ' '; echo
 echo "== port 3: off, named, VLAN 10 with 20 tagged"; api -X PATCH -d '{"enabled":false,"name":"camera","untagged_vlan":10,"tagged_vlans":[20]}' $U/ports/3 | cut -c1-200
 con 'ip link show lan3; /tmp/bridge vlan show dev lan3; grep ^3 /etc/gs308t/ports'
 echo "== port 3: back to normal"; api -X PATCH -d '{"enabled":true,"name":"","untagged_vlan":1,"tagged_vlans":[]}' $U/ports/3 | cut -c1-140

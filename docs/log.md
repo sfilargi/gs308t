@@ -112,3 +112,18 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   fits `api/pubkey.h`, and 0.3.2 signed again with it is the same file, byte for byte. After that `~/.gs308t-signing` was
   removed, so OpenBao has the only copy.
 - Tested with a throwaway OpenBao server: new key, second key refused, signing, no key, wrong token, no server, no address.
+
+## 2026-12-30: towards version 0.4.0 of the common API (`network-api`)
+
+- Agreed with the sessions of `network-api` and of the TL-SG3428, and decided by the owner: a new switch has
+  `untagged_vlan` 1, as ours has; `null` means that a port drops frames without a tag. Ours cannot do that yet and goes on
+  answering 400 to `null`.
+
+### 1. The `id` of a port is text
+
+- Before: `"id":1`. The definition has text for all devices, because others have ports named `soc` or `enp1s0`.
+- Changed: `"id":"1"`, in every reply that has a port. Addresses stay `/api/v1/ports/1`. Scripts that compare `id` with a
+  number have to be changed; none are in this repository but `tools/api-test.sh`, which was.
+- Verified: `scripts/test-api.sh`, all but `other_computers_cannot_push_out`. That one failed with and without this change
+  (4 of 4 each) because the build computer was busy (load 37 to 58 on 16 processors): the test took 12 to 21 seconds, and
+  the API ends a request after 10. With 60 seconds in a copy it passed, 3 of 3. Not yet on the switch.

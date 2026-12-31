@@ -412,7 +412,7 @@ static void put_port(int p)
 	struct port_status s;
 
 	hw_status(p, &s);
-	put("{\"id\":%d,\"config\":{\"enabled\":%s,\"name\":", p, c->enabled ? "true" : "false");
+	put("{\"id\":\"%d\",\"config\":{\"enabled\":%s,\"name\":", p, c->enabled ? "true" : "false");
 	put_string(c->name);
 	if (c->speed)
 		put(",\"speed\":\"%d\"", c->speed);

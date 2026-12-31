@@ -43,7 +43,7 @@ def t_auth():
     for t in (None, "", "wrong", TOKEN[:-1], TOKEN + "T"): eq(req("GET", P1, token=t)[0], 401)
     eq(req("GET", P1)[0], 200)
 def t_read():
-    c, v = req("GET", "/api/v1/ports"); eq(c, 200); eq([p["id"] for p in v], list(range(1, 9)))
+    c, v = req("GET", "/api/v1/ports"); eq(c, 200); eq([p["id"] for p in v], list("12345678")); eq(req("GET", P1)[1]["id"], "1")
     eq(v[0]["config"], {"enabled": True, "name": "", "speed": "auto", "untagged_vlan": 1, "tagged_vlans": []})
     eq(v[0]["status"]["counters"]["rx_bytes"], 2**64 - 1); eq(v[0]["status"]["speed_mbps"], 1000); assert "speed_mbps" not in v[1]["status"]
     eq(req("GET", "/api/v1/system")[1]["model"], "GS308T")

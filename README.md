@@ -80,7 +80,7 @@ api https://$NAME/api/v1/upgrade                # wait for "ready"
 api -X POST https://$NAME/api/v1/restart
 ```
 
-`speed` is `auto`, `10`, `100` or `1000`. To rename a switch, edit `/etc/gs308t/hostname` over SSH and restart; it then makes a new certificate.
+The definition of this API is `openapi.yaml` of the `network-api` project. A port's `id` is text: `"3"`. `speed` is `auto`, `10`, `100` or `1000`. To rename a switch, edit `/etc/gs308t/hostname` over SSH and restart; it then makes a new certificate.
 
 ## Tests
 

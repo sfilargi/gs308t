@@ -75,17 +75,25 @@ api https://$NAME/api/v1/system
 api https://$NAME/api/v1/ports
 api https://$NAME/api/v1/ports/3
 api -X PATCH -d '{"enabled":true,"name":"camera","speed":"auto","untagged_vlan":10,"tagged_vlans":[20]}' https://$NAME/api/v1/ports/3
+api -X PATCH -d '{"untagged_vlan":10}' "https://$NAME/api/v1/ports/3?confirm_within=60"      # goes back by itself ...
+api -X POST https://$NAME/api/v1/change         # ... unless this comes within 60 seconds
+api -X DELETE https://$NAME/api/v1/change       # or back at once
 api -X POST -T gs308t-<version>.upgrade https://$NAME/api/v1/upgrade
 api https://$NAME/api/v1/upgrade                # wait for "ready"
 api -X POST https://$NAME/api/v1/restart
 ```
 
-The definition of this API is `openapi.yaml` of the `network-api` project. `mac` in `/system` is the address on the label. A port's `id` is text: `"3"`. `speed` is `auto`, `10`, `100` or `1000`. To rename a switch, edit `/etc/gs308t/hostname` over SSH and restart; it then makes a new certificate.
+The definition of this API is `openapi.yaml` of the `network-api` project. `mac` in `/system` is the address on the label. A port's `id` is text: `"3"`. `speed` is `auto`, `10`, `100` or `1000`. 
+
+A change that is wrong for the port that leads to you cuts you off. With `?confirm_within=` and 10 to 600 seconds it goes back by itself, also after a restart, unless it is confirmed. More such changes join the one that waits. Switching off the port to you or to the router, or giving it another untagged VLAN than 1, is refused without it; if the switch cannot tell which port that is, on every port with a link.
+
+To rename a switch, edit `/etc/gs308t/hostname` over SSH and restart; it then makes a new certificate.
 
 ## Tests
 
 ```sh
 ./scripts/dbuild ./scripts/test-api.sh          # API, TLS and upgrades against a fake switch
+./scripts/test-net.sh                           # VLANs, and who is behind which port, on a Linux bridge
 
 docker build -t gs308t-qemu:2 -f docker/Dockerfile.qemu docker
 ./scripts/dbuild ./scripts/qemu-kernel.sh       # once

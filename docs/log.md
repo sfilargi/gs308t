@@ -153,3 +153,22 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   passed in 14 seconds, and two whole runs after that passed (load 35 to 59). Most likely it was stopped after 85 seconds,
   because another container was building at the same time.
 - Changed: a part that ends badly prints its exit status and how long it took, and what it had printed is not lost.
+
+### 5. Changes that undo themselves, and protection of the way to the switch
+
+- For the Controller, from the common definition 0.4.0: `?confirm_within=` at `PATCH /ports/{port}`, and `/change`.
+- A waiting change is in effect but never written to flash. So a restart, or an end of the API, goes back to what is
+  stored; `S50api` starts the API again after 5 seconds. For that the API now sets the speed of every port when it
+  starts, also `auto`. `hw_set_speed` leaves a port alone that is set like that already, so that no link restarts.
+- Refused with 400 without `confirm_within`: switching off the port to the sender or the router, or giving it another
+  untagged VLAN than 1. **This changes what scripts could do before.**
+- Which port that is: the kernel's routes, neighbours and bridge table. Somebody who is no neighbour comes through the
+  router. If anything is missing (the bridge forgets an address after 5 minutes of silence): every port with a link.
+- Refused with 409: a port change without `confirm_within` or an upgrade while a change waits; and any port change while an
+  upgrade is written or waits for the restart, as the definition has it.
+- Verified: `scripts/test-api.sh`; and new, `scripts/test-net.sh`: the lookup and the VLANs on a real Linux bridge with
+  eight ports, 22 cases.
+- Also: six faults put into a copy on purpose were all noticed by the tests. The recorded replies fit the definition 0.4.0,
+  in a copy that says that the GS308T has `/change` and `confirm_within`, and knows the two new refusals.
+- Not yet on the switch. To look at there: that the bridge table has the sender and the router although the switch chip
+  forwards most frames by itself, and that no link restarts when the API starts.

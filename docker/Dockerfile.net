@@ -1,0 +1,5 @@
+# For scripts/test-net.sh: a compiler, Python and the tools to build a made-up network.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev python3 iproute2 && rm -rf /var/lib/apt/lists/*
+ENV LANG=C.UTF-8 HOME=/tmp
+WORKDIR /work

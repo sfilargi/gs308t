@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <linux/ethtool.h>
 #include <linux/if_bridge.h>
+#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/sockios.h>
@@ -67,9 +68,12 @@ int hw_set_speed(int port, int speed)
 	r.ifr_data = (void *)&e;
 	if (ioctl(ctl, SIOCETHTOOL, &r) < 0)
 		return -errno;
+	want = (e.advertising & ~(s10 | s100 | s1000)) | (want & e.supported) | ADVERTISED_Autoneg;
+	if (e.autoneg == AUTONEG_ENABLE && e.advertising == want)
+		return 0;
 	e.cmd = ETHTOOL_SSET;
 	e.autoneg = AUTONEG_ENABLE;
-	e.advertising = (e.advertising & ~(s10 | s100 | s1000)) | (want & e.supported) | ADVERTISED_Autoneg;
+	e.advertising = want;
 	return ioctl(ctl, SIOCETHTOOL, &r) < 0 ? -errno : 0;
 }
 
@@ -222,6 +226,137 @@ int hw_set_vlans(int port, const struct port_config *c)
 			return r;
 	}
 	return 0;
+}
+
+/* ---- who is behind which port: routes, then neighbours, then the table of the bridge ---- */
+
+struct ways {
+	int n, ports[9];                /* bit n for port n */
+	bool odd, has_mac[9];
+	struct in6_addr ip[9];          /* 0 = who asks, then the routers */
+	uint8_t mac[9][6];
+	int ifindex[NUM_PORTS + 1];
+};
+
+static void put_ip(struct in6_addr *a, const void *from, size_t n)
+{
+	static const uint8_t mapped[12] = { [10] = 0xff, [11] = 0xff };
+
+	memcpy(a, mapped, 12);
+	memcpy((char *)a + (n == 4 ? 12 : 0), from, n);
+}
+
+static void read_route(struct nlmsghdr *h, void *arg)
+{
+	struct ways *w = arg;
+	struct rtmsg *r = NLMSG_DATA(h);
+	int n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *r);
+	size_t size;
+	bool found = false;
+
+	if (h->nlmsg_type != RTM_NEWROUTE || n < 0 || r->rtm_dst_len || r->rtm_type != RTN_UNICAST || (r->rtm_family != AF_INET && r->rtm_family != AF_INET6))
+		return;
+	size = r->rtm_family == AF_INET ? 4 : 16;
+	for (struct rtattr *a = RTM_RTA(r); RTA_OK(a, n); a = RTA_NEXT(a, n)) {
+		struct in6_addr ip;
+		int i = 1;
+
+		if (a->rta_type != RTA_GATEWAY || RTA_PAYLOAD(a) != size)
+			continue;
+		found = true;
+		put_ip(&ip, RTA_DATA(a), size);
+		while (i <= w->n && memcmp(&w->ip[i], &ip, sizeof ip))
+			i++;
+		if (i > w->n && i < 9)
+			w->ip[w->n = i] = ip;
+		else if (i == 9)
+			w->odd = true;
+	}
+	if (!found)
+		w->odd = true;          /* several routers in one route, or none that has an address */
+}
+
+static void read_neighbour(struct nlmsghdr *h, void *arg)
+{
+	struct ways *w = arg;
+	struct ndmsg *d = NLMSG_DATA(h);
+	int n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *d);
+	size_t size = d->ndm_family == AF_INET ? 4 : 16;
+	struct in6_addr ip;
+	const uint8_t *mac = NULL;
+	bool has_ip = false;
+
+	if (h->nlmsg_type != RTM_NEWNEIGH || n < 0 || (d->ndm_family != AF_INET && d->ndm_family != AF_INET6) || d->ndm_state & (NUD_INCOMPLETE | NUD_FAILED | NUD_NOARP))
+		return;
+	for (struct rtattr *a = (struct rtattr *)((char *)d + NLMSG_ALIGN(sizeof *d)); RTA_OK(a, n); a = RTA_NEXT(a, n))
+		if (a->rta_type == NDA_DST && RTA_PAYLOAD(a) == size) {
+			put_ip(&ip, RTA_DATA(a), size);
+			has_ip = true;
+		} else if (a->rta_type == NDA_LLADDR && RTA_PAYLOAD(a) == 6) {
+			mac = RTA_DATA(a);
+		}
+	for (int i = 0; has_ip && mac && i <= w->n; i++)
+		if (!memcmp(&w->ip[i], &ip, sizeof ip)) {
+			memcpy(w->mac[i], mac, 6);
+			w->has_mac[i] = true;
+		}
+}
+
+static void read_bridge(struct nlmsghdr *h, void *arg)
+{
+	struct ways *w = arg;
+	struct ndmsg *d = NLMSG_DATA(h);
+	int n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *d), p = 1;
+
+	if (h->nlmsg_type != RTM_NEWNEIGH || n < 0 || d->ndm_state & NUD_PERMANENT)     /* permanent: our own addresses */
+		return;
+	while (p <= NUM_PORTS && w->ifindex[p] != d->ndm_ifindex)
+		p++;
+	if (p > NUM_PORTS)
+		return;
+	for (struct rtattr *a = (struct rtattr *)((char *)d + NLMSG_ALIGN(sizeof *d)); RTA_OK(a, n); a = RTA_NEXT(a, n))
+		for (int i = 0; a->rta_type == NDA_LLADDR && RTA_PAYLOAD(a) == 6 && i <= w->n; i++)
+			if (w->has_mac[i] && !memcmp(w->mac[i], RTA_DATA(a), 6))
+				w->ports[i] |= 1 << p;
+}
+
+static int dump(int type, int family, void (*each)(struct nlmsghdr *, void *), struct ways *w)
+{
+	struct {
+		struct nlmsghdr h;
+		union { struct rtmsg r; struct ndmsg d; } u;
+	} q = { .h = { .nlmsg_type = (uint16_t)type, .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP } };
+	int r, tries = 3;
+
+	q.h.nlmsg_len = NLMSG_LENGTH(type == RTM_GETROUTE ? sizeof q.u.r : sizeof q.u.d);
+	q.u.r.rtm_family = (uint8_t)family;     /* the first byte of both */
+	do
+		r = talk(&q.h, each, w);        /* again after a change in between: what was read twice does no harm */
+	while (r == -EAGAIN && --tries);
+	return r;
+}
+
+int hw_ways(const struct in6_addr *who)
+{
+	struct ways w = { .ip = { *who } };
+	int all = 0;
+
+	for (int p = 1; p <= NUM_PORTS; p++) {
+		char name[IFNAMSIZ];
+
+		ifname(p, name);
+		w.ifindex[p] = (int)if_nametoindex(name);
+	}
+	if (dump(RTM_GETROUTE, AF_INET, read_route, &w) || dump(RTM_GETROUTE, AF_INET6, read_route, &w) ||
+	    dump(RTM_GETNEIGH, AF_UNSPEC, read_neighbour, &w) || dump(RTM_GETNEIGH, AF_BRIDGE, read_bridge, &w) || w.odd)
+		return -1;
+	/* Who is no neighbour comes in through a router. */
+	for (int i = w.has_mac[0] ? 0 : 1; i <= w.n; i++) {
+		if (!w.ports[i])
+			return -1;
+		all |= w.ports[i];
+	}
+	return all ? all : -1;
 }
 
 /* Read a small sysfs file. Leaves out empty on failure: carrier and speed fail while a port is down. */

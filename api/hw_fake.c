@@ -47,6 +47,16 @@ const char *hw_version_file(void)
 	return p;
 }
 bool hw_mac(char out[18]) { strcpy(out, "02:00:00:00:00:08"); return !call("mac"); }
+int hw_ways(const struct in6_addr *who)          /* the file "ways" has the bits, -1 if unknown. None: nobody is behind any port */
+{
+	char p[256];
+	int n = 0;
+	FILE *f;
+
+	snprintf(p, sizeof p, "%s/ways", getenv("FAKE_DIR"));
+	if (who && (f = fopen(p, "r"))) { if (fscanf(f, "%d", &n) != 1) n = 0; fclose(f); }
+	return n;
+}
 void hw_restart(void) { call("restart"); }
 
 /* Flash made of files. Like the real thing, writing can only clear bits. FAKE_CUT=n loses power halfway through

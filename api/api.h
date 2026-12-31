@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <netinet/in.h>
 
 #define NUM_PORTS 8
 #define VID_MAX 4094
@@ -31,10 +32,12 @@ static inline void vid_set(uint8_t *m, int v) { m[v / 8] |= (uint8_t)(1u << (v %
 /* Hardware access. Ports are 1-8. Setters return 0 or -errno. */
 int hw_init(void);
 int hw_set_up(int port, bool up);
-int hw_set_speed(int port, int speed);  /* restarts the link */
+int hw_set_speed(int port, int speed);  /* restarts the link, unless it is set like that already */
 int hw_set_vlans(int port, const struct port_config *c);
 void hw_status(int port, struct port_status *s);
 bool hw_mac(char out[18]);              /* the address on the label, or false if it is not known */
+/* The ports behind which this address and the router are: bit n for port n. -1: cannot tell. */
+int hw_ways(const struct in6_addr *who);
 void hw_restart(void);
 const char *hw_version_file(void);      /* holds the version that is running */
 

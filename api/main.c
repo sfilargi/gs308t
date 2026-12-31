@@ -33,8 +33,14 @@ const char *const counter_names[NUM_COUNTERS] = {
 	"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "tx_bytes", "tx_packets", "tx_errors", "tx_dropped",
 };
 
-static struct port_config ports[NUM_PORTS + 1];         /* index 0 unused */
-static struct { bool on; int old; int64_t at; } restart[NUM_PORTS + 1];
+static struct port_config ports[NUM_PORTS + 1];         /* in effect; index 0 unused */
+static struct port_config stored[NUM_PORTS + 1];        /* in flash. Differs from ports[] only while a change waits */
+static struct { bool on, undo; int old; int64_t at; } restart[NUM_PORTS + 1];
+static struct {
+	enum { CH_NONE, CH_WAITING, CH_UNDONE, CH_FAILED } state;
+	int64_t until;
+	char error[80];
+} change;                       /* a change that undoes itself unless it is confirmed */
 static char token[65], config_path[256];
 static size_t token_len;
 static char firmware[33];
@@ -108,6 +114,7 @@ static int save(void)
 		unlink(tmp);
 		return -e;
 	}
+	memcpy(stored, ports, sizeof stored);
 	return 0;
 }
 
@@ -155,6 +162,7 @@ static bool load(void)
 
 	for (int p = 1; p <= NUM_PORTS; p++)
 		ports[p] = (struct port_config){ .enabled = true, .untagged = 1 };
+	memcpy(stored, ports, sizeof stored);
 	f = fopen(config_path, "re");
 	if (!f)
 		return errno == ENOENT;
@@ -162,6 +170,7 @@ static bool load(void)
 		ok = parse_line(l);
 	free(l);
 	fclose(f);
+	memcpy(stored, ports, sizeof stored);
 	return ok;
 }
 
@@ -453,37 +462,77 @@ static int apply(int p, const struct port_config *c)
 	return r ? r : hw_set_up(p, c->enabled);
 }
 
-static int patch_port(int p, const char *body, size_t len)
+/* Would this change cut somebody off who is behind the port? */
+static bool cuts_off(const struct port_config *old, const struct port_config *c)
+{
+	return (old->enabled && !c->enabled) || (c->untagged != old->untagged && c->untagged != 1);
+}
+
+/* Is the one who asks, or the router, behind this port? If that is not known: perhaps, if it has a link. */
+static bool is_way(int p, const struct in6_addr *who)
+{
+	int ways = hw_ways(who);
+	struct port_status s;
+
+	if (ways >= 0)
+		return ways >> p & 1;
+	hw_status(p, &s);
+	return s.link;
+}
+
+/* confirm: undo it unless confirmed within so many seconds. 0 = store it at once. */
+static int patch_port(int p, const char *body, size_t len, int confirm, const struct in6_addr *who)
 {
 	struct json j = { body, body + len, NULL };
 	struct port_config old = ports[p], c = old;
+	struct upgrade_status u;
 	int r;
 
 	if (!parse_patch(&j, &c))
 		return error(400, j.error);
+	upgrade_poll();
+	upgrade_get(&u);
+	if (upgrade_busy() || u.state == UP_READY)
+		return error(409, "an upgrade is in progress or waits for the restart");
+	if (!confirm && change.state == CH_WAITING)
+		return error(409, "a change waits for its confirmation");
+	if (!confirm && cuts_off(&old, &c) && is_way(p, who))
+		return error(400, "you or the router may be behind this port: only with confirm_within");
 	r = apply(p, &c);
 	if (!r) {
 		ports[p] = c;
-		r = save();
+		r = confirm ? 0 : save();
 		if (r)
 			ports[p] = old;
 	}
 	if (r) {
-		/* Put the port back so hardware and saved settings still agree. */
-		int u = apply(p, &old);
+		/* Put the port back so hardware and settings still agree. */
+		int u2 = apply(p, &old);
 
-		fprintf(stderr, "port %d: %s%s\n", p, strerror(-r), u ? "; could not undo the change" : "");
+		fprintf(stderr, "port %d: %s%s\n", p, strerror(-r), u2 ? "; could not undo the change" : "");
 		return error(500, strerror(-r));
 	}
 	if (c.speed != old.speed) {
 		if (!restart[p].on)
 			restart[p].old = old.speed;
 		restart[p].on = true;
+		restart[p].undo = false;
 		restart[p].at = now_ms() + REPLY_FIRST_MS;
 	}
-	fprintf(stderr, "port %d changed\n", p);
+	if (confirm) {
+		change.state = CH_WAITING;
+		change.until = now_ms() + (c.speed != old.speed ? REPLY_FIRST_MS : 0) + confirm * 1000;
+	}
+	fprintf(stderr, "port %d changed%s\n", p, confirm ? ", waits for confirmation" : "");
 	put_port(p);
 	return 200;
+}
+
+static void undo_failed(int p, int r)
+{
+	fprintf(stderr, "port %d: could not undo the change: %s\n", p, strerror(-r));
+	snprintf(change.error, sizeof change.error, "port %d: %s", p, strerror(-r));
+	change.state = CH_FAILED;
 }
 
 static void finish_speed(int p)
@@ -493,10 +542,75 @@ static void finish_speed(int p)
 	restart[p].on = false;
 	if (!r)
 		return;
+	if (restart[p].undo)
+		return undo_failed(p, r);
 	fprintf(stderr, "port %d: speed not changed: %s\n", p, strerror(-r));
 	ports[p].speed = restart[p].old;
 	hw_set_speed(p, ports[p].speed);
-	save();
+	if (change.state != CH_WAITING)
+		save();
+}
+
+/* Back to what is stored. Speeds follow a moment later, as in patch_port(), so that a reply gets out first. */
+static void undo(void)
+{
+	change.state = CH_UNDONE;
+	for (int p = 1; p <= NUM_PORTS; p++) {
+		int r;
+
+		if (!memcmp(&ports[p], &stored[p], sizeof ports[p]))
+			continue;
+		if (ports[p].speed != stored[p].speed) {
+			restart[p].on = restart[p].undo = true;
+			restart[p].at = now_ms() + REPLY_FIRST_MS;
+		}
+		ports[p] = stored[p];
+		r = apply(p, &ports[p]);
+		if (r)
+			undo_failed(p, r);
+	}
+	fprintf(stderr, "change undone\n");
+}
+
+static int put_change(void)
+{
+	static const char *const names[] = { "none", "waiting", "undone", "failed" };
+
+	put("{\"state\":\"%s\"", names[change.state]);
+	if (change.state == CH_WAITING) {
+		int64_t left = change.until - now_ms();
+
+		put(",\"seconds_left\":%d", left > 0 ? (int)((left + 999) / 1000) : 0);
+	}
+	if (change.state == CH_FAILED)
+		put(",\"error\":\"%s\"", change.error);
+	put("}");
+	return 200;
+}
+
+static int confirm_change(void)
+{
+	int r;
+
+	if (change.state != CH_WAITING)
+		return error(409, "nothing to confirm");
+	for (int p = 1; p <= NUM_PORTS; p++)
+		if (restart[p].on)
+			return error(409, "the change is not in effect yet");
+	r = save();
+	if (r)
+		return error(500, strerror(-r));        /* goes on waiting, so it will be undone */
+	change.state = CH_NONE;
+	fprintf(stderr, "change confirmed\n");
+	return put_change();
+}
+
+static int undo_change(void)
+{
+	if (change.state != CH_WAITING)
+		return error(409, "nothing to undo");
+	undo();
+	return change.state == CH_FAILED ? error(500, change.error) : put_change();
 }
 
 static int get_system(void)
@@ -550,10 +664,23 @@ static int ask_restart(void)
 	return 202;
 }
 
-static int route(const char *method, const char *path, const char *body, size_t len)
+/* "?confirm_within=" and 10 to 600. Returns 0 if the number is not right, -1 if it is something else. */
+static int confirm_within(const char *q)
+{
+	static const char name[] = "?confirm_within=";
+	size_t n;
+
+	if (strncmp(q, name, sizeof name - 1))
+		return -1;
+	q += sizeof name - 1;
+	n = strspn(q, "0123456789");
+	return n < 2 || n > 3 || q[n] || atoi(q) < 10 || atoi(q) > 600 ? 0 : atoi(q);
+}
+
+static int route(const char *method, const char *path, const char *body, size_t len, const struct in6_addr *who)
 {
 	bool get = !strcmp(method, "GET");
-	int p;
+	int p, confirm = 0;
 
 	if (!strcmp(path, "/api/v1/system"))
 		return get ? get_system() : error(405, "use GET");
@@ -561,6 +688,9 @@ static int route(const char *method, const char *path, const char *body, size_t 
 		return get ? put_upgrade(200) : error(405, "use GET or POST");
 	if (!strcmp(path, "/api/v1/restart"))
 		return !strcmp(method, "POST") ? ask_restart() : error(405, "use POST");
+	if (!strcmp(path, "/api/v1/change"))
+		return get ? put_change() : !strcmp(method, "POST") ? confirm_change() : !strcmp(method, "DELETE") ? undo_change() :
+			error(405, "use GET, POST or DELETE");
 	if (!strcmp(path, "/api/v1/ports")) {
 		if (!get)
 			return error(405, "use GET");
@@ -575,13 +705,20 @@ static int route(const char *method, const char *path, const char *body, size_t 
 	}
 	if (!strncmp(path, "/api/v1/ports/", 14)) {
 		p = path[14] - '0';
-		if (p < 1 || p > NUM_PORTS || path[15])
+		if (p < 1 || p > NUM_PORTS || (path[15] && path[15] != '?'))
 			return error(404, "port must be 1-8");
+		if (path[15]) {
+			confirm = strcmp(method, "PATCH") ? -1 : confirm_within(path + 15);
+			if (confirm < 0)
+				return error(404, "not found");
+			if (!confirm)
+				return error(400, "confirm_within must be a whole number from 10 to 600");
+		}
 		if (get) {
 			put_port(p);
 			return 200;
 		}
-		return !strcmp(method, "PATCH") ? patch_port(p, body, len) : error(405, "use GET or PATCH");
+		return !strcmp(method, "PATCH") ? patch_port(p, body, len, confirm, who) : error(405, "use GET or PATCH");
 	}
 	return error(404, "not found");
 }
@@ -761,7 +898,9 @@ static void request(struct conn *c)
 	if (!authorized(auth))
 		return reply(c, error(401, "missing or wrong token"));
 	if (!up)
-		return reply(c, route(method, path, body, want));
+		return reply(c, route(method, path, body, want, &c->peer));
+	if (change.state == CH_WAITING)
+		return reply(c, error(409, "a change waits for its confirmation"));
 	upgrade_poll();
 	r = upgrade_begin(want, &e);
 	if (r)
@@ -914,7 +1053,7 @@ int main(int argc, char **argv)
 	}
 	for (int p = 1; p <= NUM_PORTS; p++) {
 		r = apply(p, &ports[p]);
-		if (!r && ports[p].speed)
+		if (!r)                 /* also "auto": a change that was never confirmed may have left another one */
 			r = hw_set_speed(p, ports[p].speed);
 		if (r)
 			fprintf(stderr, "port %d: settings not applied: %s\n", p, strerror(-r));
@@ -939,6 +1078,8 @@ int main(int argc, char **argv)
 		for (int p = 1; p <= NUM_PORTS; p++)
 			if (restart[p].on && restart[p].at < next)
 				next = restart[p].at;
+		if (change.state == CH_WAITING && change.until < next)
+			next = change.until;
 		if (restart_at && restart_at < next)
 			next = restart_at;
 		if (upgrade_busy() && t + 1000 < next)
@@ -955,6 +1096,8 @@ int main(int argc, char **argv)
 		for (int p = 1; p <= NUM_PORTS; p++)
 			if (restart[p].on && restart[p].at <= t)
 				finish_speed(p);
+		if (change.state == CH_WAITING && change.until <= t)
+			undo();
 		upgrade_poll();         /* reaps the writer when it is done */
 		if (restart_at && restart_at <= t) {
 			restart_at = 0;

@@ -127,6 +127,57 @@ def t_slow_readers():
         assert n < len(full), "never cut off"; s.close()
     for p in range(1, 9): eq(patch({"tagged_vlans": []}, p)[0], 200)
     print(f"  longest wait for others: {slowest:.2f}s; slow reader got {got} of {len(full)} bytes")
+CH = "/api/v1/change"
+def cfg(n): return req("GET", f"/api/v1/ports/{n}")[1]["config"]
+def soon(b, port, s=10): return req("PATCH", f"/api/v1/ports/{port}?confirm_within={s}", json.dumps(b))
+def flat(): return open(path("ports")).read() if os.path.exists(path("ports")) else ""
+def t_confirm():
+    before = flat(); calls(); c, v = soon({"untagged_vlan": 10, "tagged_vlans": [20]}, 3, 60); eq((c, v["config"]["untagged_vlan"]), (200, 10)); eq(calls(), ["port 3 vlan 10 tagged 20", "port 3 up"]); eq(flat(), before)
+    c, v = req("GET", CH); eq((c, v["state"]), (200, "waiting")); assert 57 <= v["seconds_left"] <= 60, v
+    eq(soon({"enabled": False}, 4, 100)[0], 200); assert 97 <= req("GET", CH)[1]["seconds_left"] <= 100        # joins, and the time starts again
+    eq(patch({"name": "x"}, 5)[0], 409); eq(req("POST", "/api/v1/upgrade", b"x" * 500)[0], 409); eq(patch({"x": 1}, 3)[0], 400); eq(flat(), before)
+    eq(req("POST", CH), (200, {"state": "none"})); eq(req("GET", CH), (200, {"state": "none"})); assert "3 1 0 10 20 " in flat() and "4 0 0 1 - " in flat(), flat()
+    eq(req("POST", CH)[0], 409); eq(req("DELETE", CH)[0], 409); eq(req("PUT", CH)[0], 405)
+    eq(patch({"untagged_vlan": 1, "tagged_vlans": []}, 3)[0], 200); eq(patch({"enabled": True}, 4)[0], 200)
+def t_take_back():
+    before = [cfg(3), cfg(4)]; kept = flat(); soon({"untagged_vlan": 10, "name": "n"}, 3); soon({"enabled": False}, 4); soon({"tagged_vlans": [7]}, 3); calls()
+    eq(req("DELETE", CH), (200, {"state": "undone"})); eq(calls(), ["port 3 vlan 1 tagged", "port 3 up", "port 4 vlan 1 tagged", "port 4 up"]); eq([cfg(3), cfg(4)], before); eq(flat(), kept)
+    eq(req("GET", CH), (200, {"state": "undone"})); eq(patch({"name": ""}, 3)[0], 200)
+def t_take_back_speed():
+    eq(soon({"speed": "10"}, 2)[1]["config"]["speed"], "10"); eq(req("POST", CH)[0], 409); time.sleep(.6); calls()       # not in effect yet
+    eq(req("DELETE", CH)[0], 200); eq(cfg(2)["speed"], "auto"); time.sleep(.6); eq(calls()[-1], "port 2 speed 0")
+    soon({"speed": "10"}, 2); time.sleep(.6); eq(req("POST", CH)[0], 200); eq(patch({"speed": "auto"}, 2)[0], 200); time.sleep(.6)
+def t_take_back_fails():
+    soon({"untagged_vlan": 10}, 3); write("fail", "port 3 vlan 1 "); eq(req("DELETE", CH)[0], 500); write("fail", ""); v = req("GET", CH)[1]; assert v["state"] == "failed" and "port 3" in v["error"], v
+    soon({"speed": "10"}, 2); time.sleep(.6); write("fail", "port 2 speed 0"); eq(req("DELETE", CH)[0], 200); time.sleep(.6); write("fail", ""); eq(req("GET", CH)[1]["state"], "failed")
+    soon({"speed": "100"}, 2); write("fail", "port 2 speed 100"); time.sleep(.6); write("fail", ""); eq(cfg(2)["speed"], "auto"); eq(req("GET", CH)[1]["state"], "waiting"); eq(req("DELETE", CH)[0], 200)
+    eq(patch({"untagged_vlan": 1}, 3)[0], 200)
+def t_store_fails():
+    soon({"untagged_vlan": 10}, 3); os.mkdir(path("ports.tmp")); eq(req("POST", CH)[0], 500); eq(req("GET", CH)[1]["state"], "waiting"); os.rmdir(path("ports.tmp")); eq(req("DELETE", CH)[0], 200)
+def t_confirm_within():
+    for q, want in (("", 404), ("x=1", 404), ("confirm_within", 404), ("Confirm_within=20", 404), ("confirm_within=", 400), ("confirm_within=9", 400), ("confirm_within=601", 400), ("confirm_within=1000", 400), ("confirm_within=-20", 400), ("confirm_within=20x", 400),
+                    ("confirm_within=2e1", 400), ("confirm_within=20&x=1", 400), ("confirm_within=99999999999999999999", 400), ("confirm_within=600", 200), ("confirm_within=010", 200)):
+        eq((q, req("PATCH", f"{P1}?{q}", "{}")[0]), (q, want))
+    eq(req("GET", P1 + "?confirm_within=20")[0], 404); eq(req("GET", "/api/v1/ports?confirm_within=20")[0], 404); eq(req("DELETE", CH)[0], 200)
+def t_way():
+    """The port to the sender or the router: only with confirm_within."""
+    cut = ({"enabled": False}, {"untagged_vlan": 5}); fine = ({"name": "up"}, {"tagged_vlans": [5]}, {"tagged_vlans": []}, {"enabled": True}, {"untagged_vlan": 1}, {"speed": "auto"}, {"name": ""})
+    write("ways", str(1 << 3 | 1 << 6)); calls()
+    for p in (3, 6): [eq((p, b, patch(b, p)[0]), (p, b, 400)) for b in cut]
+    eq(calls(), []); [eq(patch(b, 3)[0], 200) for b in fine]; [eq(soon(b, 3)[0], 200) for b in cut]; eq(req("DELETE", CH)[0], 200)
+    for b in cut: eq(patch(b, 1)[0], 200)
+    eq(patch({"enabled": True, "untagged_vlan": 1}, 1)[0], 200)
+    write("ways", "-1")             # cannot tell: every port with a link. That is port 1
+    for b in cut: eq(patch(b, 1)[0], 400); eq(patch(b, 3)[0], 200)
+    eq(patch({"name": "moved", "enabled": False}, 3)[0], 200); write("ways", str(1 << 3)); eq(patch({"name": "", "untagged_vlan": 1, "enabled": True}, 3)[0], 200); os.remove(path("ways"))
+def t_undo_by_itself():
+    kept = flat(); before = cfg(3); t = time.time(); soon({"untagged_vlan": 10, "speed": "10"}, 3); time.sleep(.6); calls(); time.sleep(8.9); eq(req("GET", CH)[1]["state"], "waiting"); eq(cfg(3)["untagged_vlan"], 10); eq(calls(), [])
+    while req("GET", CH)[1]["state"] == "waiting": assert time.time() - t < 14; time.sleep(.05)
+    assert time.time() - t >= 10; eq(req("GET", CH), (200, {"state": "undone"})); eq(cfg(3), before); eq(flat(), kept); time.sleep(.6); eq(calls(), ["port 3 vlan 1 tagged", "port 3 up", "port 3 speed 0"]); eq(req("POST", CH)[0], 409)
+def t_undo_after_crash():
+    global S
+    kept = flat(); before = req("GET", "/api/v1/ports")[1]; soon({"untagged_vlan": 10, "speed": "10"}, 3, 600); time.sleep(.6); S.kill(); S.wait(); calls(); S = start()
+    c = calls(); assert "port 3 vlan 1 tagged" in c and "port 3 speed 0" in c, c; eq(req("GET", "/api/v1/ports")[1], before); eq(flat(), kept); eq(req("GET", CH)[1], {"state": "none"})
 def t_random():
     r = random.Random(PORT); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 25; n = 0
     whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good
@@ -158,7 +209,7 @@ def t_token_and_damage():
 
 bad = 0
 for n, f in list(globals().items()):
-    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n != "t_random"):
+    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n[2:] not in ("random", "undo_by_itself", "undo_after_crash")):
         try: f(); print("ok  ", n[2:])
         except Exception as e: bad += 1; print("FAIL", n[2:], type(e).__name__, str(e)[:600])
 S.terminate(); S.wait()

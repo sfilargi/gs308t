@@ -135,3 +135,14 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   address if that is not valid. Such a one is another one at each start, so `mac` is then left out.
 - Assumed, not checked: that the boot loader's address is the one on the label.
 - Verified: `scripts/test-api.sh`, and the reading of made-up `/sys` files. Not yet on the switch.
+
+### 3. New connections were dropped while the API was busy
+
+- Seen: `other_computers_cannot_push_out` failed now and then. The entry under 1 blames the busy build computer; that is
+  only half of it.
+- Measured, 4 runs each side by side, load 22 to 31: with the queue of 16 for connections not yet accepted, 4 to 10 of the
+  connections of each run took 1.0 second and all others together less than 0.1; one run failed. With 256: none, no failure.
+- Cause: when the queue is full the kernel drops the new connection, and the client tries again after a second. Ten of
+  these use up the 10 seconds that a request has. On the switch other clients would have had to wait as well.
+- Changed: the queue is 256 long. `many_clients` now stops the API while 200 connections come in; it fails with 16.
+- Verified: `scripts/test-api.sh`. Not yet on the switch.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the API against a fake switch, built with memory and undefined-behaviour checks."""
-import json, os, random, socket, ssl, subprocess, sys, tempfile, time
+import json, os, random, signal, socket, ssl, subprocess, sys, tempfile, time
 from tlsclient import connect, context
 
 D = tempfile.mkdtemp(); PORT = int(os.environ.get("PORT", 18080)); ONLY = sys.argv[1:]; TOKEN = "T" * 26
@@ -89,7 +89,9 @@ def t_http():
     eq(code(b"A" * 32768), 413); eq(raw(b"GET / HT", close=True), b"")
     eq(patch({"name": "slow"}, 6, step=1)[1]["config"]["name"], "slow")
 def t_many_clients():
-    idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(70)]
+    S.send_signal(signal.SIGSTOP)       # as if it got no processor time: they have to wait in the queue, not be dropped
+    try: idle = [socket.create_connection(("127.0.0.1", PORT), timeout=.9) for _ in range(200)]
+    finally: S.send_signal(signal.SIGCONT)
     for _ in range(20): eq(req("GET", P1)[0], 200)
     [s.close() for s in idle]
 def t_other_computers_cannot_push_out():

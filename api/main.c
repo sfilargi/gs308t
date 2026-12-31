@@ -22,6 +22,7 @@
 #include "upgrade.h"
 
 #define MAX_CONNS 32
+#define BACKLOG 256             /* connections not accepted yet. With too few, the kernel drops new ones and clients try again only after 1 s */
 #define MAX_REQUEST 32768       /* headers and body; every VLAN on one port needs about 20 KB */
 #define REQUEST_MS 10000
 #define DRAIN_MS 1000
@@ -867,7 +868,7 @@ static int listen_on(int port)
 
 	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) < 0 ||
 	    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) < 0 ||
-	    bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 16) < 0)
+	    bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, BACKLOG) < 0)
 		return -1;
 	return fd;
 }

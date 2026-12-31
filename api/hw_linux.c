@@ -225,13 +225,13 @@ int hw_set_vlans(int port, const struct port_config *c)
 }
 
 /* Read a small sysfs file. Leaves out empty on failure: carrier and speed fail while a port is down. */
-static void sysfs(int port, const char *file, char *out, size_t size)
+static void sysfs(const char *ifn, const char *file, char *out, size_t size)
 {
 	char p[96];
 	ssize_t n = -1;
 	int f;
 
-	snprintf(p, sizeof p, "/sys/class/net/lan%d/%s", port, file);
+	snprintf(p, sizeof p, "/sys/class/net/%s/%s", ifn, file);
 	f = open(p, O_RDONLY | O_CLOEXEC);
 	if (f >= 0) {
 		n = read(f, out, size - 1);
@@ -243,21 +243,33 @@ static void sysfs(int port, const char *file, char *out, size_t size)
 
 void hw_status(int port, struct port_status *s)
 {
-	char b[32], p[48];
+	char b[32], p[48], ifn[IFNAMSIZ];
 
 	memset(s, 0, sizeof *s);
-	sysfs(port, "carrier", b, sizeof b);
+	ifname(port, ifn);
+	sysfs(ifn, "carrier", b, sizeof b);
 	s->link = !strcmp(b, "1");
 	if (s->link) {
-		sysfs(port, "speed", b, sizeof b);
+		sysfs(ifn, "speed", b, sizeof b);
 		s->speed = atoi(b) > 0 ? atoi(b) : 0;
-		sysfs(port, "duplex", s->duplex, sizeof s->duplex);
+		sysfs(ifn, "duplex", s->duplex, sizeof s->duplex);
 	}
 	for (int i = 0; i < NUM_COUNTERS; i++) {
 		snprintf(p, sizeof p, "statistics/%s", counter_names[i]);
-		sysfs(port, p, b, sizeof b);
+		sysfs(ifn, p, b, sizeof b);
 		s->counter[i] = strtoull(b, NULL, 10);
 	}
+}
+
+/* The boot loader puts the address into the chip. If there is none the kernel makes one up, another one at each start:
+ * its type is then not 0, and it says nothing about which switch this is. */
+bool hw_mac(char out[18])
+{
+	char type[8];
+
+	sysfs("eth0", "addr_assign_type", type, sizeof type);
+	sysfs("eth0", "address", out, 18);
+	return !strcmp(type, "0") && strlen(out) == 17;
 }
 
 const char *hw_version_file(void) { return "/etc/gs308t-version"; }

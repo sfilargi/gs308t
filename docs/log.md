@@ -127,3 +127,11 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - Verified: `scripts/test-api.sh`, all but `other_computers_cannot_push_out`. That one failed with and without this change
   (4 of 4 each) because the build computer was busy (load 37 to 58 on 16 processors): the test took 12 to 21 seconds, and
   the API ends a request after 10. With 60 seconds in a copy it passed, 3 of 3. Not yet on the switch.
+
+### 2. `/system` has the MAC address
+
+- For the Controller, which knows a device by its key and its `mac`: `"mac":"02:00:00:00:00:08"`, the address of `eth0`.
+- Looked up in the kernel driver (`rtl838x_eth.c`): it takes what the boot loader left in the chip, and makes up a random
+  address if that is not valid. Such a one is another one at each start, so `mac` is then left out.
+- Assumed, not checked: that the boot loader's address is the one on the label.
+- Verified: `scripts/test-api.sh`, and the reading of made-up `/sys` files. Not yet on the switch.

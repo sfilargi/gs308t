@@ -46,7 +46,9 @@ def t_read():
     c, v = req("GET", "/api/v1/ports"); eq(c, 200); eq([p["id"] for p in v], list("12345678")); eq(req("GET", P1)[1]["id"], "1")
     eq(v[0]["config"], {"enabled": True, "name": "", "speed": "auto", "untagged_vlan": 1, "tagged_vlans": []})
     eq(v[0]["status"]["counters"]["rx_bytes"], 2**64 - 1); eq(v[0]["status"]["speed_mbps"], 1000); assert "speed_mbps" not in v[1]["status"]
-    eq(req("GET", "/api/v1/system")[1]["model"], "GS308T")
+def t_system():
+    c, v = req("GET", "/api/v1/system"); eq(c, 200); eq((v["model"], v["mac"], v["ports"]), ("GS308T", "02:00:00:00:00:08", 8))
+    write("fail", "mac"); c, w = req("GET", "/api/v1/system"); write("fail", ""); eq(c, 200); eq(set(v) - set(w), {"mac"})     # not known: left out
 def t_routes():
     for p in ("/", "/api/v1/ports/0", "/api/v1/ports/9", "/api/v1/ports/11", "/api/v1/ports/", "/api/v1/ports/1/", "/api/v1/ports/x", "/../etc/passwd"): eq(req("GET", p)[0], 404)
     eq(req("POST", P1)[0], 405); eq(req("PUT", "/api/v1/ports")[0], 405); eq(req("DELETE", "/api/v1/system")[0], 405)

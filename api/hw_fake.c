@@ -46,6 +46,7 @@ const char *hw_version_file(void)
 	snprintf(p, sizeof p, "%s/version", getenv("FAKE_DIR"));
 	return p;
 }
+bool hw_mac(char out[18]) { strcpy(out, "02:00:00:00:00:08"); return !call("mac"); }
 void hw_restart(void) { call("restart"); }
 
 /* Flash made of files. Like the real thing, writing can only clear bits. FAKE_CUT=n loses power halfway through

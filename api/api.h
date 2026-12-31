@@ -34,6 +34,7 @@ int hw_set_up(int port, bool up);
 int hw_set_speed(int port, int speed);  /* restarts the link */
 int hw_set_vlans(int port, const struct port_config *c);
 void hw_status(int port, struct port_status *s);
+bool hw_mac(char out[18]);              /* the address on the label, or false if it is not known */
 void hw_restart(void);
 const char *hw_version_file(void);      /* holds the version that is running */
 

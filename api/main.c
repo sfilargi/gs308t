@@ -502,10 +502,14 @@ static int get_system(void)
 {
 	struct timespec t;
 	struct utsname u;
+	char mac[18];
 
 	uname(&u);
 	clock_gettime(CLOCK_BOOTTIME, &t);
-	put("{\"model\":\"GS308T\",\"hostname\":");
+	put("{\"model\":\"GS308T\"");
+	if (hw_mac(mac))
+		put(",\"mac\":\"%s\"", mac);
+	put(",\"hostname\":");
 	put_string(u.nodename);
 	put(",\"firmware\":");
 	put_string(firmware);

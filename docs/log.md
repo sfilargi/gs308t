@@ -146,3 +146,10 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   these use up the 10 seconds that a request has. On the switch other clients would have had to wait as well.
 - Changed: the queue is 256 long. `many_clients` now stops the API while 200 connections come in; it fails with 16.
 - Verified: `scripts/test-api.sh`. Not yet on the switch.
+
+### 4. The API tests say why a part failed
+
+- Seen once: `scripts/test-api.sh` failed without a word, all results of `test_upgrade.py` missing. Not explained: alone it
+  passed in 14 seconds, and two whole runs after that passed (load 35 to 59). Most likely it was stopped after 85 seconds,
+  because another container was building at the same time.
+- Changed: a part that ends badly prints its exit status and how long it took, and what it had printed is not lost.

@@ -7,7 +7,7 @@ openssl genpkey -algorithm ED25519 -out $T/k.pem; python3 /work/scripts/mkupgrad
 make -s -j"${JOBS:-4}" -C $T/a/api test-apid test-fast || exit 1
 cp -r $T/a $T/fast; mv $T/fast/api/test-fast $T/fast/api/test-apid; cp -r $T/a $T/b
 r=0; n=0; pids=
-run() { n=$((n+1)); (cd $T/$1/api; shift; timeout 85 env "$@") > $T/$n.log 2>&1 & pids="$pids $!"; }
+run() { n=$((n+1)); (cd $T/$1/api; shift; b=$SECONDS; timeout 85 env PYTHONUNBUFFERED=1 "$@" || { e=$?; echo "FAIL $*: exit status $e after $((SECONDS-b)) s (124: took too long)"; exit $e; }) > $T/$n.log 2>&1 & pids="$pids $!"; }
 all() { for p in $pids; do wait $p || r=1; done; pids=; }
 run a python3 test.py
 run b python3 test_upgrade.py

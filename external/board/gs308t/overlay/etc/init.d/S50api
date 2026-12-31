@@ -7,8 +7,11 @@ start() {
 	start-stop-daemon -S -b -m -p $P -x /bin/sh -- -c "while :; do { $D; echo ended; } 2>&1 | logger -t apid; sleep 5; done"
 }
 stop() { start-stop-daemon -K -p $P 2>/dev/null; killall gs308t-apid 2>/dev/null; return 0; }
+# Take the switch from its Controller, for somebody who stands in front of it. The loop above starts the API again, which
+# also takes back a change that waits for its confirmation.
+free() { $D -f && { killall gs308t-apid 2>/dev/null; return 0; }; }
 case "$1" in
-start|stop) $1 ;;
+start|stop|free) $1 ;;
 restart) stop; sleep 1; start ;;
-*) echo "usage: $0 start|stop|restart"; exit 1 ;;
+*) echo "usage: $0 start|stop|restart|free"; exit 1 ;;
 esac

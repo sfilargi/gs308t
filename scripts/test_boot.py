@@ -100,13 +100,20 @@ def gone(v, t=40):      # QEMU ends instead of restarting
 def send(v, c): v.p.stdin.write(c.encode() + b"\n"); v.p.stdin.flush()
 def kept(v): assert v.sh("cat /etc/gs308t/ports").strip() == "mark" and v.sh("hostname").strip() == "rack-2" and b"clearing" not in v.out
 def t_press():
-    """Short press: restart, settings stay. Glitches and holding it for less than 10 seconds: nothing."""
+    """Short press: restart, settings stay. Glitches and holding it for less than 5 seconds: nothing."""
     flash(); v = button(boot())
     v.sh("for i in 1 2 3 4 5 6 7 8 9 10; do down; up; usleep 150000; done"); assert "press" not in said(v), said(v)
-    o = v.sh("down; for i in $(seq 1 50); do cat $L; usleep 100000; done; up; sleep 1; echo end $(cat $L)"); l = re.findall(r"^[01]$", o, re.M)
-    n = sum(a != b for a, b in zip(l, l[1:])); assert set(l[:12]) == {"1"} and n >= 8 and len(l) == 50 and o.split()[-1] == "1", (n, o)
+    o = v.sh("now() { read u r < /proc/uptime; echo ${u%.*}${u#*.}; }; a=$(now); down; t=0; while [ $t -lt 350 ]; do read l < $L; t=$(($(now) - a)); echo at $t $l; usleep 50000; done; up; sleep 1; echo end $(cat $L)")
+    l = [(int(t), x) for t, x in re.findall(r"^at (\d+) ([01])$", o, re.M)]; n = sum(p[1] != q[1] for p, q in zip(l, l[1:]))      # hundredths of a second, light
+    assert {x for t, x in l if t < 180} == {"1"} and n >= 3 and l[-1][0] < 480 and o.split()[-1] == "1", (n, o)
     assert "let go early" in said(v) and "factory" not in said(v), said(v)
     send(v, "down; usleep 200000; up"); gone(v); v = boot(); kept(v); v.stop()
+def t_free():
+    """Held for 5 to 10 seconds: the token of the Controller ends, everything else stays, and nothing restarts."""
+    T = "c" * 40; flash(); v = button(boot()); v.sh(f"printf '{T}\\nregistered\\n' > /etc/gs308t/token; sync"); h = v.sh("sha256sum /etc/gs308t/tls.key /etc/gs308t/ssh/*"); v.sh("down; sleep 7; up; sleep 2")
+    assert "free for another" in said(v) and "factory" not in said(v) and "restarting" not in said(v), said(v); t = v.sh("cat /etc/gs308t/token"); assert re.fullmatch("[A-Z2-7]{26}\n", t), t
+    assert v.sh("cat $L").strip() == "1" and v.sh("sha256sum /etc/gs308t/tls.key /etc/gs308t/ssh/*") == h and v.p.poll() is None
+    v.sh("down; sleep 7; up; sleep 2"); assert v.sh("cat /etc/gs308t/token") == t; v.stop(); v = boot(); kept(v); assert v.sh("cat /etc/gs308t/token") == t; v.stop()      # free already: nothing changes
 def t_stuck():
     """Already down when the program starts: nothing until it is let go, then it works."""
     flash(); v = button(boot(), True); v.sh("sleep 13"); assert "ready" in said(v) and "press" not in said(v) and "factory" not in said(v), said(v); kept_ports = v.sh("cat /etc/gs308t/ports"); assert "mark" in kept_ports

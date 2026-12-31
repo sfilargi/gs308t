@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-/* Reset button: a short press restarts, holding it for 10 seconds restores the factory settings.
+/* Reset button: a short press restarts. Held for 5 to 10 seconds it frees the switch from its Controller, and all settings
+ * stay. Held for 10 seconds it restores the factory settings.
  * Separate from the API, so that it still works when nothing else does. */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,7 +16,7 @@
 #include <unistd.h>
 
 #define CHIP "18003500.gpio-controller"         /* the SoC's own pins; the button is on the first one */
-enum { TICK = 20, MAX_STEP = 100, STEADY = 40, SAMPLES = 3, SHORT = 2000, LONG = 10000, BLINK = 250 };       /* milliseconds */
+enum { TICK = 20, MAX_STEP = 100, STEADY = 40, SAMPLES = 3, SHORT = 2000, FREE = 5000, LONG = 10000, BLINK = 250 };       /* milliseconds */
 
 static int open_button(void)
 {
@@ -105,7 +106,13 @@ int main(void)
 			}
 		} else if ((open_for += step) >= STEADY) {
 			armed = true;
-			if (held >= SHORT) {
+			if (held >= FREE) {
+				led("amber", false);
+				led("green", true);
+				syslog(LOG_NOTICE, "held for 5 seconds: free for another Controller");
+				if (system("/etc/init.d/S50api free"))
+					syslog(LOG_ERR, "could not be freed");
+			} else if (held >= SHORT) {
 				led("green", true);
 				syslog(LOG_NOTICE, "let go early, nothing done");
 			} else if (held >= STEADY && seen >= SAMPLES) {
@@ -121,6 +128,9 @@ int main(void)
 			if (system("/etc/init.d/S20settings reset"))
 				syslog(LOG_ERR, "factory reset failed");
 			restart();
+		} else if (held >= FREE) {
+			led("green", held / BLINK % 2);
+			led("amber", held / BLINK % 2 == 0);
 		} else if (held >= SHORT) {
 			led("green", held / BLINK % 2);
 		}

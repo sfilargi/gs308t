@@ -1,6 +1,7 @@
 /* Port control through the kernel's own interfaces: ioctl, netlink and sysfs. */
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,16 +9,20 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/statfs.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <linux/ethtool.h>
 #include <linux/if_bridge.h>
+#include <linux/magic.h>
 #include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/sockios.h>
 #include <mtd/mtd-user.h>
 #include "api.h"
+
+#define BRIDGE "br0"
 
 static int ctl = -1, nl = -1;
 static uint32_t seq;
@@ -246,18 +251,12 @@ static void put_ip(struct in6_addr *a, const void *from, size_t n)
 	memcpy((char *)a + (n == 4 ? 12 : 0), from, n);
 }
 
-static void read_route(struct nlmsghdr *h, void *arg)
+/* The routers in these attributes. False if there is none. */
+static bool read_gateways(struct ways *w, struct rtattr *a, int n, size_t size)
 {
-	struct ways *w = arg;
-	struct rtmsg *r = NLMSG_DATA(h);
-	int n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *r);
-	size_t size;
 	bool found = false;
 
-	if (h->nlmsg_type != RTM_NEWROUTE || n < 0 || r->rtm_dst_len || r->rtm_type != RTN_UNICAST || (r->rtm_family != AF_INET && r->rtm_family != AF_INET6))
-		return;
-	size = r->rtm_family == AF_INET ? 4 : 16;
-	for (struct rtattr *a = RTM_RTA(r); RTA_OK(a, n); a = RTA_NEXT(a, n)) {
+	for (; RTA_OK(a, n); a = RTA_NEXT(a, n)) {
 		struct in6_addr ip;
 		int i = 1;
 
@@ -272,8 +271,33 @@ static void read_route(struct nlmsghdr *h, void *arg)
 		else if (i == 9)
 			w->odd = true;
 	}
-	if (!found)
-		w->odd = true;          /* several routers in one route, or none that has an address */
+	return found;
+}
+
+static void read_route(struct nlmsghdr *h, void *arg)
+{
+	struct ways *w = arg;
+	struct rtmsg *r = NLMSG_DATA(h);
+	int n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *r);
+	size_t size;
+	bool several = false;
+
+	if (h->nlmsg_type != RTM_NEWROUTE || n < 0 || r->rtm_dst_len || r->rtm_type != RTN_UNICAST || (r->rtm_family != AF_INET && r->rtm_family != AF_INET6))
+		return;
+	size = r->rtm_family == AF_INET ? 4 : 16;
+	for (struct rtattr *a = RTM_RTA(r); RTA_OK(a, n); a = RTA_NEXT(a, n)) {
+		int m = (int)RTA_PAYLOAD(a);
+
+		if (a->rta_type != RTA_MULTIPATH)
+			continue;
+		several = true;
+		for (struct rtnexthop *x = RTA_DATA(a); m >= (int)sizeof *x && RTNH_OK(x, m); m -= (int)NLMSG_ALIGN(x->rtnh_len), x = RTNH_NEXT(x))
+			if (!read_gateways(w, RTNH_DATA(x), (int)x->rtnh_len - (int)sizeof *x, size))
+				w->odd = true;
+	}
+	n = (int)h->nlmsg_len - (int)NLMSG_LENGTH(sizeof *r);
+	if (!several && !read_gateways(w, RTM_RTA(r), n, size))
+		w->odd = true;          /* a router that has no address */
 }
 
 static void read_neighbour(struct nlmsghdr *h, void *arg)
@@ -357,6 +381,90 @@ int hw_ways(const struct in6_addr *who)
 		all |= w.ports[i];
 	}
 	return all ? all : -1;
+}
+
+/* ---- our own network, which is that of the bridge ---- */
+
+static bool own(int family, const struct in6_addr *who)
+{
+	struct ifaddrs *all, *a;
+	bool found = false;
+
+	if (getifaddrs(&all))
+		return false;
+	for (a = all; a && !found; a = a->ifa_next) {
+		struct in6_addr ip, mask;
+		bool v4;
+
+		if (!a->ifa_addr || !a->ifa_netmask || strcmp(a->ifa_name, BRIDGE) || (a->ifa_addr->sa_family != AF_INET && a->ifa_addr->sa_family != AF_INET6))
+			continue;
+		v4 = a->ifa_addr->sa_family == AF_INET;
+		if (family && a->ifa_addr->sa_family != family)
+			continue;
+		if (v4) {
+			put_ip(&ip, &((struct sockaddr_in *)(void *)a->ifa_addr)->sin_addr, 4);
+			put_ip(&mask, &((struct sockaddr_in *)(void *)a->ifa_netmask)->sin_addr, 4);
+			memset(&mask, 0xff, 12);
+		} else {
+			ip = ((struct sockaddr_in6 *)(void *)a->ifa_addr)->sin6_addr;
+			mask = ((struct sockaddr_in6 *)(void *)a->ifa_netmask)->sin6_addr;
+		}
+		found = true;
+		for (int i = 0; who && i < 16; i++)
+			if ((who->s6_addr[i] ^ ip.s6_addr[i]) & mask.s6_addr[i])
+				found = false;
+		if (!who && v4 && ip.s6_addr[12] == 169 && ip.s6_addr[13] == 254)
+			found = false;          /* made up, because nobody gave it one */
+	}
+	freeifaddrs(all);
+	return found;
+}
+
+bool hw_has_address(void) { return own(AF_INET, NULL); }
+
+/* VPN clients can come in with the address of the router, so it does not count as near: not by address, and not by MAC. */
+bool hw_near(const struct in6_addr *who)
+{
+	struct ways w = { .ip = { *who } };
+
+	if (!own(0, who) || dump(RTM_GETROUTE, AF_INET, read_route, &w) || dump(RTM_GETROUTE, AF_INET6, read_route, &w) ||
+	    dump(RTM_GETNEIGH, AF_UNSPEC, read_neighbour, &w) || w.odd || !w.has_mac[0])
+		return false;
+	for (int i = 1; i <= w.n; i++)
+		if (!memcmp(&w.ip[i], who, sizeof *who) || (w.has_mac[i] && !memcmp(w.mac[i], w.mac[0], 6)))
+			return false;
+	return true;
+}
+
+bool hw_lasting(const char *dir)
+{
+	struct statfs s;
+
+	return !statfs(dir, &s) && (uint32_t)s.f_type == JFFS2_SUPER_MAGIC;
+}
+
+int hw_udp_open(int port)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), on = 1;
+
+	if (fd < 0)
+		return -errno;
+	if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, BRIDGE, sizeof BRIDGE) < 0 || setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on) < 0 ||
+	    bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+		int e = errno;
+
+		close(fd);
+		return -e;
+	}
+	return fd;
+}
+
+int hw_udp_send(int fd, int port, const void *data, size_t n)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = INADDR_BROADCAST };
+
+	return sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
 }
 
 /* Read a small sysfs file. Leaves out empty on failure: carrier and speed fail while a port is down. */

@@ -46,7 +46,6 @@ const char *hw_version_file(void)
 	snprintf(p, sizeof p, "%s/version", getenv("FAKE_DIR"));
 	return p;
 }
-bool hw_mac(char out[18]) { strcpy(out, "02:00:00:00:00:08"); return !call("mac"); }
 int hw_ways(const struct in6_addr *who)          /* the file "ways" has the bits, -1 if unknown. None: nobody is behind any port */
 {
 	char p[256];
@@ -56,6 +55,32 @@ int hw_ways(const struct in6_addr *who)          /* the file "ways" has the bits
 	snprintf(p, sizeof p, "%s/ways", getenv("FAKE_DIR"));
 	if (who && (f = fopen(p, "r"))) { if (fscanf(f, "%d", &n) != 1) n = 0; fclose(f); }
 	return n;
+}
+static bool have(const char *name)
+{
+	char p[256];
+
+	snprintf(p, sizeof p, "%s/%s", getenv("FAKE_DIR"), name);
+	return !access(p, F_OK);
+}
+bool hw_mac(char out[18]) { strcpy(out, "02:00:00:00:00:08"); return !have("no-mac"); }
+bool hw_near(const struct in6_addr *who) { return who && !have("far"); }
+bool hw_has_address(void) { return !have("no-address"); }
+bool hw_lasting(const char *dir) { return dir && !have("memory-only"); }
+/* No broadcasts here: we listen on port FAKE_UDP of this computer and send to the one after it. */
+static int fake_udp(void) { const char *e = getenv("FAKE_UDP"); return e ? atoi(e) : 0; }
+int hw_udp_open(int port)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)fake_udp()), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+
+	return port == 18440 && fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) ? fd : -EADDRINUSE;
+}
+int hw_udp_send(int fd, int port, const void *data, size_t n)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)(fake_udp() + 1)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+
+	return fake_udp() && port == 18440 ? sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0 : 0;
 }
 void hw_restart(void) { call("restart"); }
 

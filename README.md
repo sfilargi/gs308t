@@ -10,7 +10,7 @@ Use it at your own risk. An image that starts and then crashes does not fall bac
 - HTTPS only, on port 443. Each switch makes its own certificate and API token at first start.
 - Signed upgrades (Ed25519), always written to the firmware slot that is not in use. Older versions than the running one are refused.
 - SSH with keys only. No password works for root, also not on the serial port.
-- Reset button: a short press restarts. Holding it for 10 seconds restores the factory settings; the power light blinks from 2 seconds on, and letting go before 10 changes nothing.
+- Reset button: a short press restarts. Holding it for 10 seconds restores the factory settings; the power light blinks from 2 seconds on. Letting go before 5 changes nothing; between 5 and 10, while it blinks in two colours, frees the switch from its Controller and keeps all settings.
 
 There is no web page, and only the GS308T v1 is supported. The GS310TP v1 uses the same image marker, so Netgear's updater there may accept this image although it is the wrong one.
 
@@ -62,7 +62,7 @@ Without the private key there are no more upgrades through the API, so back up O
 4. Read the token and the certificate:
 
 ```sh
-ssh root@<address> cat /etc/gs308t/token
+ssh root@<address> head -n 1 /etc/gs308t/token
 ssh root@<address> cat /etc/gs308t/tls.crt > switch.crt
 ```
 
@@ -86,6 +86,16 @@ api -X POST https://$NAME/api/v1/restart
 The definition of this API is `openapi.yaml` of the `network-api` project. `mac` in `/system` is the address on the label. A port's `id` is text: `"3"`. `speed` is `auto`, `10`, `100` or `1000`. 
 
 A change that is wrong for the port that leads to you cuts you off. With `?confirm_within=` and 10 to 600 seconds it goes back by itself, also after a restart, unless it is confirmed. More such changes join the one that waits. Switching off the port to you or to the router, or giving it another untagged VLAN than 1, is refused without it; if the switch cannot tell which port that is, on every port with a link.
+
+### Controller
+
+A new switch is free. Each minute it looks for a Controller with a broadcast (UDP port 18440), and **whoever is in the same network can register it, without a token**; not through the router or a VPN. From then on only the token of that Controller works, and the search ends. To avoid this without a Controller, register it yourself:
+
+```sh
+curl --cacert switch.crt --resolve "$NAME:443:$IP" -d "{\"token\":\"$(openssl rand -hex 32)\"}" https://$NAME/api/v1/registration
+```
+
+`DELETE /registration` lets it go, and so does the button, or `/etc/init.d/S50api free` over SSH. It then makes a new token of its own.
 
 To rename a switch, edit `/etc/gs308t/hostname` over SSH and restart; it then makes a new certificate.
 

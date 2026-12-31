@@ -172,3 +172,22 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   in a copy that says that the GS308T has `/change` and `confirm_within`, and knows the two new refusals.
 - Not yet on the switch. To look at there: that the bridge table has the sender and the router although the switch chip
   forwards most frames by itself, and that no link restarts when the API starts.
+
+### 6. Registration with a Controller
+
+- For the Controller, from the common definition 0.4.0: `/registration`, and the broadcasts on UDP port 18440.
+- **A free switch can be registered by anybody in its network, without a token** (decided by the owner on 2026-12-29 for
+  all devices). So after the upgrade a switch in use is free too, until a Controller or its owner registers it.
+- "In its network": the address is in that of `br0`, and neither it nor its MAC is that of a router. Whatever cannot be
+  told counts as outside: 403.
+- The token file has a second line, `registered`, if the token is a Controller's. One file, so that a power cut leaves the
+  old or the new; and firmware from before this, in the other slot, reads the first line and knows the same token.
+- Not searched for: with the settings not on flash (the identity would not last), without an address, with an upgrade
+  under way or a change waiting.
+- By hand: the reset button, let go after 5 to 10 seconds; the light blinks in both colours then. Chosen here, not by the
+  owner. Before, letting go in that time did nothing. The same over SSH: `/etc/init.d/S50api free`.
+- Verified: `scripts/test-api.sh` (52 results), `scripts/test-net.sh` (own network, broadcasts out of every port and in), and
+  in the emulator the cases `free press stuck reset blank api_restarts`, with the programs built for the switch put over
+  the root filesystem of 2026-12-26. Six faults put in on purpose were noticed.
+- The boot test `press` now goes by the clock: it counted readings, which take longer on a busy computer.
+- Not yet on the switch. No complete image has been built with this yet.

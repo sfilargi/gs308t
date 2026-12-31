@@ -3,8 +3,8 @@
 import json, os, random, signal, socket, ssl, subprocess, sys, tempfile, time
 from tlsclient import connect, context
 
-D = tempfile.mkdtemp(); PORT = int(os.environ.get("PORT", 18080)); ONLY = sys.argv[1:]; TOKEN = "T" * 26
-os.environ.update(FAKE_DIR=D, UBSAN_OPTIONS="print_stacktrace=1")
+D = tempfile.mkdtemp(); PORT = int(os.environ.get("PORT", 18080)); UDP = PORT * 2 - 16000; ONLY = sys.argv[1:]; TOKEN = "T" * 26
+os.environ.update(FAKE_DIR=D, FAKE_UDP=str(UDP), UBSAN_OPTIONS="print_stacktrace=1")
 def path(n): return os.path.join(D, n)
 def write(n, s): open(path(n), "w").write(s)
 def calls():
@@ -48,7 +48,7 @@ def t_read():
     eq(v[0]["status"]["counters"]["rx_bytes"], 2**64 - 1); eq(v[0]["status"]["speed_mbps"], 1000); assert "speed_mbps" not in v[1]["status"]
 def t_system():
     c, v = req("GET", "/api/v1/system"); eq(c, 200); eq((v["model"], v["mac"], v["ports"]), ("GS308T", "02:00:00:00:00:08", 8))
-    write("fail", "mac"); c, w = req("GET", "/api/v1/system"); write("fail", ""); eq(c, 200); eq(set(v) - set(w), {"mac"})     # not known: left out
+    write("no-mac", ""); c, w = req("GET", "/api/v1/system"); os.remove(path("no-mac")); eq(c, 200); eq(set(v) - set(w), {"mac"})     # not known: left out
 def t_routes():
     for p in ("/", "/api/v1/ports/0", "/api/v1/ports/9", "/api/v1/ports/11", "/api/v1/ports/", "/api/v1/ports/1/", "/api/v1/ports/x", "/../etc/passwd"): eq(req("GET", p)[0], 404)
     eq(req("POST", P1)[0], 405); eq(req("PUT", "/api/v1/ports")[0], 405); eq(req("DELETE", "/api/v1/system")[0], 405)
@@ -178,6 +178,72 @@ def t_undo_after_crash():
     global S
     kept = flat(); before = req("GET", "/api/v1/ports")[1]; soon({"untagged_vlan": 10, "speed": "10"}, 3, 600); time.sleep(.6); S.kill(); S.wait(); calls(); S = start()
     c = calls(); assert "port 3 vlan 1 tagged" in c and "port 3 speed 0" in c, c; eq(req("GET", "/api/v1/ports")[1], before); eq(flat(), kept); eq(req("GET", CH)[1], {"state": "none"})
+REG = "/api/v1/registration"; ME = {"model": "GS308T", "mac": "02:00:00:00:00:08"}; FREE = {**ME, "state": "free"}; MINE = {**ME, "state": "registered"}; CT = "c" * 40
+def reg(t): return bare(json.dumps({"token": t}))
+def bare(b): return req("POST", REG, b, token=None)
+def file(): return open(path("token")).read()
+def again(): global S; S.terminate(); S.wait(); S = start(); assert S.poll() is None
+def t_register():
+    first = file(); eq(req("GET", REG, token=None), (200, FREE)); eq(req("GET", REG, token="wrong"), (200, FREE)); eq(req("DELETE", REG, token=None)[0], 401); eq(req("PUT", REG)[0], 405); eq(req("PUT", REG, token=None)[0], 401)
+    eq(req("GET", REG + "?x=1")[0], 404); eq(req("DELETE", REG), (200, FREE)); eq(file(), first)      # free already: its own token stays
+    ports = req("GET", "/api/v1/ports")[1]; eq(reg(CT), (200, MINE)); eq(req("GET", REG, token=None), (200, MINE)); eq(req("GET", P1)[0], 401); eq(req("GET", "/api/v1/ports", token=CT), (200, ports))
+    eq(file(), CT + "\nregistered\n"); eq(os.stat(path("token")).st_mode & 0o777, 0o600)
+    eq(reg(CT), (200, MINE)); eq(reg("d" * 40)[0], 409); eq(reg(CT[:-1])[0], 409); eq(reg(CT + "c")[0], 409); again(); eq(req("GET", REG, token=None), (200, MINE)); eq(req("GET", P1, token=CT)[0], 200)
+    eq(req("DELETE", REG, token=CT), (200, FREE)); eq(req("GET", P1, token=CT)[0], 401); own = file(); assert len(own) == 27 and own != first, own; eq(req("GET", P1, token=own.strip())[0], 200); again(); eq(req("GET", REG, token=None), (200, FREE))
+    for t in ("A" * 32, "a-_Z" * 16): eq(reg(t)[0], 200); again(); eq(req("DELETE", REG, token=t)[0], 200)
+    eq(reg(TOKEN + "x" * 10)[0], 200); eq(req("DELETE", REG, token=TOKEN + "x" * 10)[0], 200); write("token", TOKEN + "\n"); again()
+def t_register_refused():
+    kept = file()
+    for b in ("", "{", "{}", "[]", "null", '{"token":5}', '{"token":null}', '{"token":"' + "a" * 31 + '"}', '{"token":"' + "a" * 65 + '"}', '{"token":"' + "a" * 39 + ' "}', '{"token":"' + "a" * 39 + '\\nb"}', '{"token":"' + "a" * 39 + '\u00e9"}',
+              '{"token":"%s","x":1}' % CT, '{"token":"%s","token":"%s"}' % (CT, CT), '{"token":"%s"}x' % CT, '{"token":"%s",}' % CT, '{"tokentoken":"%s"}' % CT): c, v = bare(b); assert c == 400 and v["error"], (b, c, v)
+    write("far", ""); eq(req("GET", REG, token=None)[0], 403); eq(reg(CT)[0], 403); eq(bare("{")[0], 403); eq(req("GET", REG)[0], 403); eq(req("GET", P1)[0], 200); os.remove(path("far"))
+    soon({"name": "w"}, 3); eq(reg(CT)[0], 409); eq(req("DELETE", CH)[0], 200)
+    write("no-mac", ""); eq(req("GET", REG, token=None)[0], 500); eq(reg(CT)[0], 500); os.remove(path("no-mac"))
+    os.mkdir(path("token.tmp")); eq(reg(CT)[0], 500); os.rmdir(path("token.tmp")); eq(file(), kept); eq(req("GET", REG, token=None), (200, FREE)); eq(req("GET", P1)[0], 200)
+def t_let_go():
+    """A waiting change goes back; if the new token cannot be stored, nothing changes. And the same by hand."""
+    name = cfg(3)["name"]; eq(reg(CT)[0], 200); K = {"token": CT}; eq(req("PATCH", "/api/v1/ports/3?confirm_within=60", '{"name":"w"}', **K)[0], 200)
+    os.mkdir(path("token.tmp")); eq(req("DELETE", REG, **K)[0], 500); os.rmdir(path("token.tmp")); eq(req("GET", CH, **K)[1]["state"], "waiting"); eq(req("GET", REG, **K), (200, MINE))
+    eq(req("DELETE", REG, **K), (200, FREE)); own = file().strip(); eq(req("GET", CH, token=own)[1]["state"], "undone"); eq(req("GET", "/api/v1/ports/3", token=own)[1]["config"]["name"], name)
+    hand = lambda: eq(subprocess.run(["./test-apid", "-f", "-d", D]).returncode, 0)
+    eq(reg(CT)[0], 200); hand(); assert "registered" not in file() and CT not in file() and len(file()) == 27; again(); eq(req("GET", REG, token=None), (200, FREE)); own = file(); hand(); eq(file(), own); write("token", TOKEN + "\n"); again()
+SEARCH = {"api": "network-api", "type": "search", "model": "GS308T", "mac": ME["mac"], "port": PORT}; HELLO = b'{"api":"network-api","type":"controller"}'
+class Ear:      # the Controller's end
+    def __init__(s): s.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.s.bind(("127.0.0.1", UDP + 1))
+    def hear(s, t):
+        s.s.settimeout(max(t, .01))
+        try: b = s.s.recv(2000)
+        except socket.timeout: return None
+        assert len(b) <= 512; eq(json.loads(b), SEARCH); return time.time()
+    def say(s, b=HELLO): s.s.sendto(b, ("127.0.0.1", UDP))
+def t_search_each_minute():
+    e = Ear(); again(); a = e.hear(11); assert a; b = e.hear(62); assert b and 59.5 < b - a < 61.5, b - a
+def t_search_ends():
+    """Registered: silent, also after a start and when a Controller speaks."""
+    e = Ear(); eq(reg(CT)[0], 200); again(); t = time.time()
+    while time.time() - t < 14: e.say(); assert e.hear(1) is None
+    write("token", TOKEN + "\n"); again()
+def t_search_when_heard():
+    e = Ear(); again(); a = e.hear(11); assert a
+    for _ in range(50): e.say()     # many at once: still not more often than each 5 seconds
+    b = e.hear(8); assert b and 4.9 < b - a < 6.5, b - a; assert e.hear(3) is None; time.sleep(2.2)
+    for x in (b"", b"{", b"[]", b"x" * 2000, HELLO + b"x", HELLO[:-1], b'{"api":"network-api"}', b'{"type":"controller"}', b'{"api":"network-api","type":"search"}', b'{"api":"other","type":"controller"}', b'{"api":["network-api"],"type":"controller"}', b"[" * 500, b'{"a":' * 90, HELLO[:-1] + b',"x":"' + b"y" * 500 + b'"}', b'{"api":"network-api","type":"controller","x"}', b'{"api":"network-api","type":"controller\\'): e.say(x)
+    assert e.hear(2) is None; e.say(b' { "x" : {"a":[1,-2.5e3,"\\"q\\n",{}, []],"b":null} , "type":"controller", "y":true,"api" : "network-api" } '); b = e.hear(1.5); assert b     # whatever else a later one adds
+    r = random.Random(PORT); good = b'{"api":"network-api","type":"controller","x":[1,{"a":"b"}]}'
+    for _ in range(3000):
+        m = bytearray(good)
+        for _ in range(r.randint(1, 4)): m[r.randrange(len(m))] = r.choice(b'"\\{}[],:01-\0\xff ')
+        e.say(bytes(m[:r.randint(0, len(m))] if r.random() < .3 else m))
+    req("GET", P1); assert S.poll() is None; time.sleep(6.2); e.s.setblocking(False)
+    try:
+        while e.s.recv(999): pass
+    except BlockingIOError: pass
+    # not while it cannot be registered
+    def silent(t=3.5): e.say(); assert e.hear(t) is None
+    for n in ("memory-only", "no-address"): write(n, ""); time.sleep(2.5); silent(1.5); os.remove(path(n))
+    assert e.hear(13)               # as after a start
+    soon({"name": "w"}, 3); time.sleep(2.5); silent(1.5); eq(req("DELETE", CH)[0], 200); assert e.hear(13); eq(reg(CT)[0], 200); time.sleep(5); silent(2.5)
+    t = time.time(); eq(req("DELETE", REG, token=CT)[0], 200); b = e.hear(2); assert b and b - t < 1.5; write("token", TOKEN + "\n"); again()
 def t_random():
     r = random.Random(PORT); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 25; n = 0
     whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good
@@ -209,7 +275,7 @@ def t_token_and_damage():
 
 bad = 0
 for n, f in list(globals().items()):
-    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n[2:] not in ("random", "undo_by_itself", "undo_after_crash")):
+    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n[2:] not in ("random", "undo_by_itself", "undo_after_crash", "search_each_minute", "search_when_heard", "search_ends")):
         try: f(); print("ok  ", n[2:])
         except Exception as e: bad += 1; print("FAIL", n[2:], type(e).__name__, str(e)[:600])
 S.terminate(); S.wait()

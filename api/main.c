@@ -27,6 +27,13 @@
 #define REQUEST_MS 10000
 #define DRAIN_MS 1000
 #define REPLY_MS 10000
+#define MODEL "GS308T"
+#define SEARCH_PORT 18440
+#define SEARCH_MAX 512          /* largest broadcast */
+#define SEARCH_MS 60000
+#define SEARCH_FIRST_MS 10000   /* the first one some time within this */
+#define SEARCH_GAP_MS 5000      /* never more often, however many Controllers there are */
+#define SEARCH_LOOK_MS 2000
 #define REPLY_FIRST_MS 300      /* lets a reply go out before the link restarts */
 
 const char *const counter_names[NUM_COUNTERS] = {
@@ -42,7 +49,11 @@ static struct {
 	char error[80];
 } change;                       /* a change that undoes itself unless it is confirmed */
 static char token[65], config_path[256];
+static const char *settings_dir = "/etc/gs308t";
 static size_t token_len;
+static char token_path[256];
+static bool registered;         /* the token is that of a Controller. Otherwise we are free: anybody near can register us */
+static int api_port = 443;
 static char firmware[33];
 static int64_t restart_at;      /* 0 = no restart asked for */
 
@@ -174,30 +185,61 @@ static bool load(void)
 	return ok;
 }
 
-static bool load_token(const char *path)
+/* The token file: the token, and a second line "registered" if a Controller gave it to us. One file, so that both change at
+ * once; and firmware from before registration, in the other slot, takes the first line and so knows the same token. */
+static bool store_token(const char *t, bool from_controller)
+{
+	char b[sizeof token + 16];
+	int n = snprintf(b, sizeof b, "%s\n%s", t, from_controller ? "registered\n" : "");
+
+	if (!write_file(token_path, b, (size_t)n, 0600))
+		return false;
+	snprintf(token, sizeof token, "%s", t);
+	token_len = strlen(token);
+	registered = from_controller;
+	return true;
+}
+
+static bool own_token(void)
 {
 	static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 	unsigned char r[26];
-	char line[sizeof r + 1];
-	ssize_t n;
-	int f = open(path, O_RDONLY | O_CLOEXEC);
+	char t[sizeof r + 1] = "";
 
-	if (f >= 0) {
-		n = read(f, token, sizeof token - 1);
-		close(f);
-		token[n > 0 ? n : 0] = 0;
-		token[strcspn(token, "\r\n")] = 0;
-		token_len = strlen(token);
-		return token_len >= 16;
-	}
-	if (errno != ENOENT || getrandom(r, sizeof r, 0) != sizeof r)
+	if (getrandom(r, sizeof r, 0) != sizeof r)
 		return false;
 	for (size_t i = 0; i < sizeof r; i++)
-		token[i] = abc[r[i] & 31];
-	token_len = sizeof r;
-	memcpy(line, token, token_len);
-	line[token_len] = '\n';
-	return write_file(path, line, token_len + 1, 0600);
+		t[i] = abc[r[i] & 31];
+	return store_token(t, false);
+}
+
+static bool load_token(void)
+{
+	char b[160], *second;
+	ssize_t n;
+	int f = open(token_path, O_RDONLY | O_CLOEXEC);
+
+	if (f < 0)
+		return errno == ENOENT && own_token();
+	n = read(f, b, sizeof b - 1);
+	close(f);
+	b[n > 0 ? n : 0] = 0;
+	second = strchr(b, '\n');
+	registered = second && !strncmp(second + 1, "registered\n", 11);
+	b[strcspn(b, "\r\n")] = 0;
+	snprintf(token, sizeof token, "%.64s", b);
+	token_len = strlen(token);
+	return token_len >= 16;
+}
+
+/* How many of these characters come next. */
+static size_t strspn_to(const char *p, const char *end, const char *set)
+{
+	const char *q = p;
+
+	while (q < end && *q && strchr(set, *q))
+		q++;
+	return (size_t)(q - p);
 }
 
 /* ---- JSON input: one flat object with known keys ---- */
@@ -462,6 +504,15 @@ static int apply(int p, const struct port_config *c)
 	return r ? r : hw_set_up(p, c->enabled);
 }
 
+static bool upgrade_pending(void)
+{
+	struct upgrade_status u;
+
+	upgrade_poll();
+	upgrade_get(&u);
+	return upgrade_busy() || u.state == UP_READY;
+}
+
 /* Would this change cut somebody off who is behind the port? */
 static bool cuts_off(const struct port_config *old, const struct port_config *c)
 {
@@ -485,14 +536,11 @@ static int patch_port(int p, const char *body, size_t len, int confirm, const st
 {
 	struct json j = { body, body + len, NULL };
 	struct port_config old = ports[p], c = old;
-	struct upgrade_status u;
 	int r;
 
 	if (!parse_patch(&j, &c))
 		return error(400, j.error);
-	upgrade_poll();
-	upgrade_get(&u);
-	if (upgrade_busy() || u.state == UP_READY)
+	if (upgrade_pending())
 		return error(409, "an upgrade is in progress or waits for the restart");
 	if (!confirm && change.state == CH_WAITING)
 		return error(409, "a change waits for its confirmation");
@@ -507,9 +555,9 @@ static int patch_port(int p, const char *body, size_t len, int confirm, const st
 	}
 	if (r) {
 		/* Put the port back so hardware and settings still agree. */
-		int u2 = apply(p, &old);
+		int u = apply(p, &old);
 
-		fprintf(stderr, "port %d: %s%s\n", p, strerror(-r), u2 ? "; could not undo the change" : "");
+		fprintf(stderr, "port %d: %s%s\n", p, strerror(-r), u ? "; could not undo the change" : "");
 		return error(500, strerror(-r));
 	}
 	if (c.speed != old.speed) {
@@ -613,6 +661,257 @@ static int undo_change(void)
 	return change.state == CH_FAILED ? error(500, change.error) : put_change();
 }
 
+/* ---- registration ---- */
+
+static bool same_token(const char *t)
+{
+	unsigned char d = 0;
+
+	if (strlen(t) != token_len)
+		return false;
+	for (size_t i = 0; i < token_len; i++)
+		d |= (unsigned char)(t[i] ^ token[i]);
+	return !d;
+}
+
+static int put_registration(void)
+{
+	char mac[18];
+
+	if (!hw_mac(mac))
+		return error(500, "this device does not know its MAC address");
+	put("{\"model\":\"" MODEL "\",\"mac\":\"%s\",\"state\":\"%s\"}", mac, registered ? "registered" : "free");
+	return 200;
+}
+
+/* {"token": "..."} and nothing else. */
+static bool parse_token(struct json *j, char *t, size_t size)
+{
+	char s[8];
+	bool found = false;
+
+	if (!take(j, '{'))
+		return fail(j, "expected a JSON object");
+	do {
+		space(j);
+		if (!string(j, s, sizeof s))
+			return false;
+		if (strcmp(s, "token"))
+			return fail(j, "unknown field");
+		if (found)
+			return fail(j, "duplicate field");
+		if (!take(j, ':'))
+			return fail(j, "expected ':'");
+		space(j);
+		if (!string(j, t, size))
+			return false;
+		found = true;
+	} while (take(j, ','));
+	if (!take(j, '}'))
+		return fail(j, "expected ',' or '}'");
+	space(j);
+	if (j->p != j->end)
+		return fail(j, "unexpected text after the JSON object");
+	if (strlen(t) < 32 || t[strspn(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")])
+		return fail(j, "token must be 32 to 64 of A-Z a-z 0-9 _ -");
+	return true;
+}
+
+/* GET and POST need no token: whoever is near can register a free device, and nobody a registered one. */
+static int registration(bool get, const char *body, size_t len, const struct in6_addr *who)
+{
+	struct json j = { body, body + len, NULL };
+	char t[sizeof token], mac[18];
+
+	if (!hw_near(who))
+		return error(403, "only from the network of the device, and not through its router");
+	if (get)
+		return put_registration();
+	if (!parse_token(&j, t, sizeof t))
+		return error(400, j.error);
+	if (registered)
+		return same_token(t) ? put_registration() : error(409, "this device is registered");
+	if (change.state == CH_WAITING)
+		return error(409, "a change waits for its confirmation");
+	if (upgrade_pending())
+		return error(409, "an upgrade is in progress or waits for the restart");
+	if (!hw_mac(mac))
+		return put_registration();
+	if (!store_token(t, true))
+		return error(500, "cannot store the token");
+	fprintf(stderr, "registered with a Controller\n");
+	return put_registration();
+}
+
+static void search_soon(void);
+
+static int let_go(void)
+{
+	if (upgrade_pending())
+		return error(409, "an upgrade is in progress or waits for the restart");
+	if (registered) {
+		if (!own_token())
+			return error(500, "cannot store the token");
+		if (change.state == CH_WAITING)
+			undo();
+		fprintf(stderr, "let go by the Controller\n");
+		search_soon();
+	}
+	return put_registration();
+}
+
+/* ---- looking for a Controller: a broadcast each minute while we are free ---- */
+
+static struct {
+	int fd;
+	bool ready;                     /* could be registered when we last looked */
+	int64_t look, at, last;         /* look again if ready; send; when we last sent */
+} search = { .fd = -1, .last = -SEARCH_GAP_MS };
+
+static int64_t some(int ms)             /* a random time below ms, so that not all devices speak at once after a power cut */
+{
+	uint32_t r = 0;
+
+	if (getrandom(&r, sizeof r, 0) != sizeof r)
+		return ms / 2;
+	return r % (uint32_t)ms;
+}
+
+static bool can_be_registered(void)
+{
+	char mac[18];
+
+	if (registered || change.state == CH_WAITING || upgrade_pending() || !hw_lasting(settings_dir) || !hw_has_address() || !hw_mac(mac))
+		return false;
+	if (search.fd < 0)
+		search.fd = hw_udp_open(SEARCH_PORT);
+	return search.fd >= 0;
+}
+
+static void search_soon(void)
+{
+	search.ready = true;
+	search.look = search.at = now_ms() + REPLY_FIRST_MS;
+}
+
+/* Returns when to be called again. */
+static int64_t search_step(int64_t t)
+{
+	char b[200], mac[18];
+	int n, r;
+
+	if (registered)
+		return INT64_MAX;
+	if (t >= search.look || (search.ready && t >= search.at)) {
+		bool ready = can_be_registered();
+
+		if (ready && !search.ready)
+			search.at = t + some(SEARCH_FIRST_MS);
+		search.ready = ready;
+		search.look = t + SEARCH_LOOK_MS;
+	}
+	if (search.ready && t >= search.at && hw_mac(mac)) {
+		n = snprintf(b, sizeof b, "{\"api\":\"network-api\",\"type\":\"search\",\"model\":\"" MODEL "\",\"mac\":\"%s\",\"port\":%d}", mac, api_port);
+		r = hw_udp_send(search.fd, SEARCH_PORT, b, (size_t)n);
+		if (r)
+			fprintf(stderr, "search: %s\n", strerror(-r));
+		search.last = t;
+		search.at = t + SEARCH_MS;
+	}
+	return search.ready && search.at < search.look ? search.at : search.look;
+}
+
+/* Step over one JSON value of any kind. */
+static bool skip(struct json *j, int depth)
+{
+	space(j);
+	if (j->p >= j->end || depth > 8)
+		return false;
+	if (*j->p == '"') {
+		for (j->p++; j->p < j->end && *j->p != '"'; j->p++)
+			if (*j->p == '\\')
+				j->p++;
+		if (j->p >= j->end)
+			return false;
+		j->p++;
+		return true;
+	}
+	if (*j->p == '{' || *j->p == '[') {
+		char close = *j->p == '{' ? '}' : ']';
+
+		j->p++;
+		if (take(j, close))
+			return true;
+		do {
+			if (close == '}' && (space(j), j->p >= j->end || *j->p != '"' || !skip(j, depth + 1) || !take(j, ':')))
+				return false;
+			if (!skip(j, depth + 1))
+				return false;
+		} while (take(j, ','));
+		return take(j, close);
+	}
+	if (word(j, "true") || word(j, "false") || word(j, "null"))
+		return true;
+	size_t n = strspn_to(j->p, j->end, "+-.0123456789eE");
+	j->p += n;
+	return n > 0;
+}
+
+/* {"api":"network-api","type":"controller"}, and whatever else a later version adds. */
+static bool from_controller(const char *b, size_t n)
+{
+	struct json j = { b, b + n, NULL };
+	bool api = false, type = false;
+
+	if (!take(&j, '{'))
+		return false;
+	do {
+		const char *k, *v;
+		size_t kn, vn;
+
+		space(&j);
+		k = j.p;
+		if (k >= j.end || *k != '"' || !skip(&j, 0))
+			return false;
+		kn = (size_t)(j.p - k);
+		if (!take(&j, ':'))
+			return false;
+		space(&j);
+		v = j.p;
+		if (!skip(&j, 0))
+			return false;
+		vn = (size_t)(j.p - v);
+#define IS(s, n, text) ((n) == sizeof (text) - 1 && !memcmp(s, text, n))
+		if (IS(k, kn, "\"api\""))
+			api = IS(v, vn, "\"network-api\"");
+		else if (IS(k, kn, "\"type\""))
+			type = IS(v, vn, "\"controller\"");
+#undef IS
+	} while (take(&j, ','));
+	if (!take(&j, '}'))
+		return false;
+	space(&j);
+	return j.p == j.end && api && type;
+}
+
+/* A Controller says that it is there: do not let it wait for the minute. */
+static void heard(int64_t t)
+{
+	char b[SEARCH_MAX + 1];
+	ssize_t n;
+
+	for (int i = 0; i < 32 && (n = recv(search.fd, b, sizeof b, MSG_DONTWAIT)) >= 0; i++) {
+		int64_t at = t + some(1000);
+
+		if (registered || !search.ready || n > SEARCH_MAX || !from_controller(b, (size_t)n))
+			continue;
+		if (at < search.last + SEARCH_GAP_MS)
+			at = search.last + SEARCH_GAP_MS;
+		if (at < search.at)
+			search.at = at;
+	}
+}
+
 static int get_system(void)
 {
 	struct timespec t;
@@ -621,7 +920,7 @@ static int get_system(void)
 
 	uname(&u);
 	clock_gettime(CLOCK_BOOTTIME, &t);
-	put("{\"model\":\"GS308T\"");
+	put("{\"model\":\"" MODEL "\"");
 	if (hw_mac(mac))
 		put(",\"mac\":\"%s\"", mac);
 	put(",\"hostname\":");
@@ -688,6 +987,8 @@ static int route(const char *method, const char *path, const char *body, size_t 
 		return get ? put_upgrade(200) : error(405, "use GET or POST");
 	if (!strcmp(path, "/api/v1/restart"))
 		return !strcmp(method, "POST") ? ask_restart() : error(405, "use POST");
+	if (!strcmp(path, "/api/v1/registration"))      /* GET and POST are handled before the token is looked at */
+		return !strcmp(method, "DELETE") ? let_go() : error(405, "use GET, POST or DELETE");
 	if (!strcmp(path, "/api/v1/change"))
 		return get ? put_change() : !strcmp(method, "POST") ? confirm_change() : !strcmp(method, "DELETE") ? undo_change() :
 			error(405, "use GET, POST or DELETE");
@@ -795,16 +1096,7 @@ static void reply(struct conn *c, int code)
 
 static bool authorized(const char *v)
 {
-	unsigned char d = 0;
-
-	if (!v || strncmp(v, "Bearer ", 7))
-		return false;
-	v += 7;
-	if (strlen(v) != token_len)
-		return false;
-	for (size_t i = 0; i < token_len; i++)
-		d |= (unsigned char)(v[i] ^ token[i]);
-	return !d;
+	return v && !strncmp(v, "Bearer ", 7) && same_token(v + 7);
 }
 
 /* Pass on part of an upload, and reply once it is complete or refused. */
@@ -895,6 +1187,8 @@ static void request(struct conn *c)
 			expect = true;
 		}
 	}
+	if (!strcmp(path, "/api/v1/registration") && (!strcmp(method, "GET") || !strcmp(method, "POST")))
+		return reply(c, registration(*method == 'G', body, want, &c->peer));
 	if (!authorized(auth))
 		return reply(c, error(401, "missing or wrong token"));
 	if (!up)
@@ -1014,37 +1308,40 @@ static int listen_on(int port)
 
 int main(int argc, char **argv)
 {
-	const char *dir = "/etc/gs308t";
-	char path[256];
 	struct utsname u;
 	const char *host = u.nodename;
-	int o, l, port = 443, r;
+	int o, l, r;
+	bool by_hand = false;
 
 	uname(&u);
 
-	while ((o = getopt(argc, argv, "p:d:n:")) != -1)
+	while ((o = getopt(argc, argv, "p:d:n:f")) != -1)
 		if (o == 'p')
-			port = atoi(optarg);
+			api_port = atoi(optarg);
 		else if (o == 'd')
-			dir = optarg;
+			settings_dir = optarg;
 		else if (o == 'n')
 			host = optarg;
+		else if (o == 'f')
+			by_hand = true;
 		else
 			return 2;
 	signal(SIGPIPE, SIG_IGN);
-	read_version();
-	mkdir(dir, 0755);
-	if (snprintf(path, sizeof path, "%s/token", dir) >= (int)sizeof path || snprintf(config_path, sizeof config_path, "%s/ports", dir) >= (int)sizeof config_path)
+	mkdir(settings_dir, 0755);
+	if (snprintf(token_path, sizeof token_path, "%s/token", settings_dir) >= (int)sizeof token_path || snprintf(config_path, sizeof config_path, "%s/ports", settings_dir) >= (int)sizeof config_path)
 		return 2;
-	if (!load_token(path)) {
-		fprintf(stderr, "%s: unreadable, or shorter than 16 characters\n", path);
+	if (!load_token() && !by_hand) {
+		fprintf(stderr, "%s: unreadable, or shorter than 16 characters\n", token_path);
 		return 1;
 	}
+	if (by_hand)            /* free it, for somebody who stands in front of it. The API has to be started again after this */
+		return !registered || own_token() ? 0 : 1;
+	read_version();
 	if (!load()) {
 		fprintf(stderr, "%s: unreadable or damaged\n", config_path);
 		return 1;
 	}
-	if (!tls_init(dir, host, MAX_CONNS))
+	if (!tls_init(settings_dir, host, MAX_CONNS))
 		return 1;
 	r = hw_init();
 	if (r) {
@@ -1058,17 +1355,21 @@ int main(int argc, char **argv)
 		if (r)
 			fprintf(stderr, "port %d: settings not applied: %s\n", p, strerror(-r));
 	}
-	l = listen_on(port);
+	l = listen_on(api_port);
 	if (l < 0) {
-		fprintf(stderr, "cannot listen on port %d: %s\n", port, strerror(errno));
+		fprintf(stderr, "cannot listen on port %d: %s\n", api_port, strerror(errno));
 		return 1;
 	}
 	for (int i = 0; i < MAX_CONNS; i++)
 		conns[i].fd = -1;
-	fprintf(stderr, "listening on port %d\n", port);
+	fprintf(stderr, "listening on port %d\n", api_port);
 	for (;;) {
-		struct pollfd f[MAX_CONNS + 1] = { { .fd = l, .events = POLLIN } };
-		int64_t t = now_ms(), next = t + 60000;
+		struct pollfd f[MAX_CONNS + 2] = { { .fd = l, .events = POLLIN } };
+		int64_t t = now_ms(), next = t + 60000, again = search_step(t);
+
+		if (again < next)
+			next = again;
+		f[MAX_CONNS + 1] = (struct pollfd){ .fd = search.fd, .events = POLLIN };        /* -1 is passed over */
 
 		for (int i = 0; i < MAX_CONNS; i++) {
 			f[i + 1] = (struct pollfd){ .fd = conns[i].fd, .events = conns[i].fd >= 0 && !conns[i].drain && tls_wants_write(i) ? POLLOUT : POLLIN };
@@ -1084,7 +1385,7 @@ int main(int argc, char **argv)
 			next = restart_at;
 		if (upgrade_busy() && t + 1000 < next)
 			next = t + 1000;
-		if (poll(f, MAX_CONNS + 1, next > t ? (int)(next - t) : 0) < 0 && errno != EINTR)
+		if (poll(f, MAX_CONNS + 2, next > t ? (int)(next - t) : 0) < 0 && errno != EINTR)
 			return 1;
 		t = now_ms();
 		for (int i = 0; i < MAX_CONNS; i++) {
@@ -1103,6 +1404,8 @@ int main(int argc, char **argv)
 			restart_at = 0;
 			hw_restart();
 		}
+		if (f[MAX_CONNS + 1].revents)
+			heard(t);
 		if (f[0].revents)
 			accept_one(l);
 	}

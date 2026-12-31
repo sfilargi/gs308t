@@ -11,7 +11,9 @@ run() { n=$((n+1)); (cd $T/$1/api; shift; b=$SECONDS; timeout 85 env PYTHONUNBUF
 all() { for p in $pids; do wait $p || r=1; done; pids=; }
 run a python3 test.py
 run b python3 test_upgrade.py
-run a PORT=18086 python3 test.py undo_by_itself undo_after_crash
+run a PORT=18086 python3 test.py undo_by_itself undo_after_crash search_ends
+run a PORT=18087 python3 test.py search_each_minute
+run a PORT=18088 python3 test.py search_when_heard
 run a PORT=18082 python3 test_tls.py good no_plain_http impostor old_protocols certificate restart_same_identity new_hostname stalled_clients
 run a PORT=18083 python3 test_tls.py random_bytes
 all

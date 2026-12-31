@@ -57,6 +57,7 @@ def t_upgrade():
         eq(req("GET", "upgrade"), (200, {"state": "idle"})); c, v = up(GOOD); eq((c, v["version"]), (202, "1.2.3"))
         eq(wait(), {"state": "ready", "version": "1.2.3", "slot": 1, "percent": 100}); assert boots() == NEW and valid(0) == OLD0
         eq(env(), {"SN": "123", "x": "y", "bootpartition": "1"}); eq(up(GOOD)[0], 409)
+        eq(req("POST", "registration", json.dumps({"token": "c" * 40}))[0], 409); eq(req("DELETE", "registration")[0], 409)
         eq(req("POST", "restart"), (202, {"restarting": True})); time.sleep(.6); assert "restart" in open(path("calls")).read()
     n2 = uimage(b"second", 4 * B)       # and back into slot 0
     with Server(): eq(up(package(KEY, "2", n2))[0], 202); eq(wait()["slot"], 0); assert boots() == n2 and valid(1) == NEW

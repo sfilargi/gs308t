@@ -191,3 +191,13 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
   the root filesystem of 2026-12-26. Six faults put in on purpose were noticed.
 - The boot test `press` now goes by the clock: it counted readings, which take longer on a busy computer.
 - Not yet on the switch. No complete image has been built with this yet.
+
+### 7. No listening for a Controller (2026-12-31)
+
+- The common definition 0.4.1, decided by the owner: the Controller sends no broadcasts, and a device listens on no UDP port.
+  So the API no longer hears a Controller. Corrects entry 6, where it did.
+- The search stays as it was: the first one within 10 s, then each minute until registered, at once after letting go.
+- Its socket is there only while a search goes out. A socket kept open would go on receiving on the port it sent from.
+- `FAKE_UDP` in `api/hw_fake.c` must keep its name and meaning: a test of `network-api` hears the searches through it.
+- Verified: `scripts/test-api.sh` (52 results) and `scripts/test-net.sh` (36), both of which also look that no UDP port stays
+  open. Not on the switch yet.

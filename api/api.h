@@ -41,8 +41,7 @@ int hw_ways(const struct in6_addr *who);
 bool hw_near(const struct in6_addr *who);       /* in our own network, and not our router */
 bool hw_has_address(void);                      /* an IPv4 address in our own network */
 bool hw_lasting(const char *dir);               /* what is written there is still there after a restart */
-int hw_udp_open(int port);                      /* for broadcasts in our own network. fd or -errno */
-int hw_udp_send(int fd, int port, const void *data, size_t n);
+int hw_broadcast(int port, const void *data, size_t n);  /* by UDP, to everybody in our own network. 0 or -errno */
 void hw_restart(void);
 const char *hw_version_file(void);      /* holds the version that is running */
 

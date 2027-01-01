@@ -207,7 +207,7 @@ def t_let_go():
     eq(req("DELETE", REG, **K), (200, FREE)); own = file().strip(); eq(req("GET", CH, token=own)[1]["state"], "undone"); eq(req("GET", "/api/v1/ports/3", token=own)[1]["config"]["name"], name)
     hand = lambda: eq(subprocess.run(["./test-apid", "-f", "-d", D]).returncode, 0)
     eq(reg(CT)[0], 200); hand(); assert "registered" not in file() and CT not in file() and len(file()) == 27; again(); eq(req("GET", REG, token=None), (200, FREE)); own = file(); hand(); eq(file(), own); write("token", TOKEN + "\n"); again()
-SEARCH = {"api": "network-api", "type": "search", "model": "GS308T", "mac": ME["mac"], "port": PORT}; HELLO = b'{"api":"network-api","type":"controller"}'
+SEARCH = {"api": "network-api", "type": "search", "model": "GS308T", "mac": ME["mac"], "port": PORT}
 class Ear:      # the Controller's end
     def __init__(s): s.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.s.bind(("127.0.0.1", UDP + 1))
     def hear(s, t):
@@ -215,35 +215,22 @@ class Ear:      # the Controller's end
         try: b = s.s.recv(2000)
         except socket.timeout: return None
         assert len(b) <= 512; eq(json.loads(b), SEARCH); return time.time()
-    def say(s, b=HELLO): s.s.sendto(b, ("127.0.0.1", UDP))
 def t_search_each_minute():
     e = Ear(); again(); a = e.hear(11); assert a; b = e.hear(62); assert b and 59.5 < b - a < 61.5, b - a
 def t_search_ends():
-    """Registered: silent, also after a start and when a Controller speaks."""
+    """Registered: silent, also after a start."""
     e = Ear(); eq(reg(CT)[0], 200); again(); t = time.time()
-    while time.time() - t < 14: e.say(); assert e.hear(1) is None
+    while time.time() - t < 14: assert e.hear(1) is None
     write("token", TOKEN + "\n"); again()
-def t_search_when_heard():
-    e = Ear(); again(); a = e.hear(11); assert a
-    for _ in range(50): e.say()     # many at once: still not more often than each 5 seconds
-    b = e.hear(8); assert b and 4.9 < b - a < 6.5, b - a; assert e.hear(3) is None; time.sleep(2.2)
-    for x in (b"", b"{", b"[]", b"x" * 2000, HELLO + b"x", HELLO[:-1], b'{"api":"network-api"}', b'{"type":"controller"}', b'{"api":"network-api","type":"search"}', b'{"api":"other","type":"controller"}', b'{"api":["network-api"],"type":"controller"}', b"[" * 500, b'{"a":' * 90, HELLO[:-1] + b',"x":"' + b"y" * 500 + b'"}', b'{"api":"network-api","type":"controller","x"}', b'{"api":"network-api","type":"controller\\'): e.say(x)
-    assert e.hear(2) is None; e.say(b' { "x" : {"a":[1,-2.5e3,"\\"q\\n",{}, []],"b":null} , "type":"controller", "y":true,"api" : "network-api" } '); b = e.hear(1.5); assert b     # whatever else a later one adds
-    r = random.Random(PORT); good = b'{"api":"network-api","type":"controller","x":[1,{"a":"b"}]}'
-    for _ in range(3000):
-        m = bytearray(good)
-        for _ in range(r.randint(1, 4)): m[r.randrange(len(m))] = r.choice(b'"\\{}[],:01-\0\xff ')
-        e.say(bytes(m[:r.randint(0, len(m))] if r.random() < .3 else m))
-    req("GET", P1); assert S.poll() is None; time.sleep(6.2); e.s.setblocking(False)
-    try:
-        while e.s.recv(999): pass
-    except BlockingIOError: pass
-    # not while it cannot be registered
-    def silent(t=3.5): e.say(); assert e.hear(t) is None
-    for n in ("memory-only", "no-address"): write(n, ""); time.sleep(2.5); silent(1.5); os.remove(path(n))
-    assert e.hear(13)               # as after a start
-    soon({"name": "w"}, 3); time.sleep(2.5); silent(1.5); eq(req("DELETE", CH)[0], 200); assert e.hear(13); eq(reg(CT)[0], 200); time.sleep(5); silent(2.5)
-    t = time.time(); eq(req("DELETE", REG, token=CT)[0], 200); b = e.hear(2); assert b and b - t < 1.5; write("token", TOKEN + "\n"); again()
+def udp_ports():
+    """Of the API program."""
+    mine = {os.readlink(f"/proc/{S.pid}/fd/{f}") for f in os.listdir(f"/proc/{S.pid}/fd")}; return [l for n in ("udp", "udp6") for l in open("/proc/net/" + n).readlines()[1:] if f"socket:[{l.split()[9]}]" in mine]
+def t_search_when_free():
+    """Only while it can be registered. When it can again: as after a start, not at the next minute."""
+    e = Ear(); again(); assert e.hear(11); eq(udp_ports(), []); soon({"name": "w"}, 3); time.sleep(2.5); eq(req("DELETE", CH)[0], 200); assert e.hear(13)
+    for n in ("memory-only", "no-address", "no-mac"):
+        eq(reg(CT)[0], 200); write(n, ""); eq(req("DELETE", REG, token=CT)[0], 500 if n == "no-mac" else 200); assert e.hear(2.5) is None, n; os.remove(path(n)); assert e.hear(13), n
+    eq(reg(CT)[0], 200); t = time.time(); eq(req("DELETE", REG, token=CT)[0], 200); b = e.hear(2); assert b and b - t < 1.5; eq(udp_ports(), []); write("token", TOKEN + "\n"); again()      # let go: at once
 def t_random():
     r = random.Random(PORT); good = b'{"enabled":true,"name":"a\\u00e9\\"b","speed":"auto","untagged_vlan":5,"tagged_vlans":[7,8,9]}'; end = time.time() + 25; n = 0
     whole = f"PATCH /api/v1/ports/7 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(good)}\r\n\r\n".encode() + good
@@ -275,7 +262,7 @@ def t_token_and_damage():
 
 bad = 0
 for n, f in list(globals().items()):
-    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n[2:] not in ("random", "undo_by_itself", "undo_after_crash", "search_each_minute", "search_when_heard", "search_ends")):
+    if n.startswith("t_") and (n[2:] in ONLY if ONLY else n[2:] not in ("random", "undo_by_itself", "undo_after_crash", "search_each_minute", "search_when_free", "search_ends")):
         try: f(); print("ok  ", n[2:])
         except Exception as e: bad += 1; print("FAIL", n[2:], type(e).__name__, str(e)[:600])
 S.terminate(); S.wait()

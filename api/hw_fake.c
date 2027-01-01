@@ -67,20 +67,20 @@ bool hw_mac(char out[18]) { strcpy(out, "02:00:00:00:00:08"); return !have("no-m
 bool hw_near(const struct in6_addr *who) { return who && !have("far"); }
 bool hw_has_address(void) { return !have("no-address"); }
 bool hw_lasting(const char *dir) { return dir && !have("memory-only"); }
-/* No broadcasts here: we listen on port FAKE_UDP of this computer and send to the one after it. */
-static int fake_udp(void) { const char *e = getenv("FAKE_UDP"); return e ? atoi(e) : 0; }
-int hw_udp_open(int port)
+/* No broadcasts here: they go to the port after FAKE_UDP, on this computer. network-api's test/methods.py listens there too. */
+int hw_broadcast(int port, const void *data, size_t n)
 {
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)fake_udp()), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	const char *e = getenv("FAKE_UDP");
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)(e ? atoi(e) + 1 : 0)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	int fd, r;
 
-	return port == 18440 && fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) ? fd : -EADDRINUSE;
-}
-int hw_udp_send(int fd, int port, const void *data, size_t n)
-{
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)(fake_udp() + 1)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-
-	return fake_udp() && port == 18440 ? sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0 : 0;
+	if (!e)
+		return 0;
+	if (port != 18440 || (fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
+		return -EINVAL;
+	r = sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
+	close(fd);
+	return r;
 }
 void hw_restart(void) { call("restart"); }
 

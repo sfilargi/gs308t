@@ -29,10 +29,8 @@
 #define REPLY_MS 10000
 #define MODEL "GS308T"
 #define SEARCH_PORT 18440
-#define SEARCH_MAX 512          /* largest broadcast */
 #define SEARCH_MS 60000
 #define SEARCH_FIRST_MS 10000   /* the first one some time within this */
-#define SEARCH_GAP_MS 5000      /* never more often, however many Controllers there are */
 #define SEARCH_LOOK_MS 2000
 #define REPLY_FIRST_MS 300      /* lets a reply go out before the link restarts */
 
@@ -230,16 +228,6 @@ static bool load_token(void)
 	snprintf(token, sizeof token, "%.64s", b);
 	token_len = strlen(token);
 	return token_len >= 16;
-}
-
-/* How many of these characters come next. */
-static size_t strspn_to(const char *p, const char *end, const char *set)
-{
-	const char *q = p;
-
-	while (q < end && *q && strchr(set, *q))
-		q++;
-	return (size_t)(q - p);
 }
 
 /* ---- JSON input: one flat object with known keys ---- */
@@ -763,10 +751,9 @@ static int let_go(void)
 /* ---- looking for a Controller: a broadcast each minute while we are free ---- */
 
 static struct {
-	int fd;
 	bool ready;                     /* could be registered when we last looked */
-	int64_t look, at, last;         /* look again if ready; send; when we last sent */
-} search = { .fd = -1, .last = -SEARCH_GAP_MS };
+	int64_t look, at;               /* when to look again, and when to send */
+} search;
 
 static int64_t some(int ms)             /* a random time below ms, so that not all devices speak at once after a power cut */
 {
@@ -781,11 +768,7 @@ static bool can_be_registered(void)
 {
 	char mac[18];
 
-	if (registered || change.state == CH_WAITING || upgrade_pending() || !hw_lasting(settings_dir) || !hw_has_address() || !hw_mac(mac))
-		return false;
-	if (search.fd < 0)
-		search.fd = hw_udp_open(SEARCH_PORT);
-	return search.fd >= 0;
+	return !registered && change.state != CH_WAITING && !upgrade_pending() && hw_lasting(settings_dir) && hw_has_address() && hw_mac(mac);
 }
 
 static void search_soon(void)
@@ -812,104 +795,12 @@ static int64_t search_step(int64_t t)
 	}
 	if (search.ready && t >= search.at && hw_mac(mac)) {
 		n = snprintf(b, sizeof b, "{\"api\":\"network-api\",\"type\":\"search\",\"model\":\"" MODEL "\",\"mac\":\"%s\",\"port\":%d}", mac, api_port);
-		r = hw_udp_send(search.fd, SEARCH_PORT, b, (size_t)n);
+		r = hw_broadcast(SEARCH_PORT, b, (size_t)n);
 		if (r)
 			fprintf(stderr, "search: %s\n", strerror(-r));
-		search.last = t;
 		search.at = t + SEARCH_MS;
 	}
 	return search.ready && search.at < search.look ? search.at : search.look;
-}
-
-/* Step over one JSON value of any kind. */
-static bool skip(struct json *j, int depth)
-{
-	space(j);
-	if (j->p >= j->end || depth > 8)
-		return false;
-	if (*j->p == '"') {
-		for (j->p++; j->p < j->end && *j->p != '"'; j->p++)
-			if (*j->p == '\\')
-				j->p++;
-		if (j->p >= j->end)
-			return false;
-		j->p++;
-		return true;
-	}
-	if (*j->p == '{' || *j->p == '[') {
-		char close = *j->p == '{' ? '}' : ']';
-
-		j->p++;
-		if (take(j, close))
-			return true;
-		do {
-			if (close == '}' && (space(j), j->p >= j->end || *j->p != '"' || !skip(j, depth + 1) || !take(j, ':')))
-				return false;
-			if (!skip(j, depth + 1))
-				return false;
-		} while (take(j, ','));
-		return take(j, close);
-	}
-	if (word(j, "true") || word(j, "false") || word(j, "null"))
-		return true;
-	size_t n = strspn_to(j->p, j->end, "+-.0123456789eE");
-	j->p += n;
-	return n > 0;
-}
-
-/* {"api":"network-api","type":"controller"}, and whatever else a later version adds. */
-static bool from_controller(const char *b, size_t n)
-{
-	struct json j = { b, b + n, NULL };
-	bool api = false, type = false;
-
-	if (!take(&j, '{'))
-		return false;
-	do {
-		const char *k, *v;
-		size_t kn, vn;
-
-		space(&j);
-		k = j.p;
-		if (k >= j.end || *k != '"' || !skip(&j, 0))
-			return false;
-		kn = (size_t)(j.p - k);
-		if (!take(&j, ':'))
-			return false;
-		space(&j);
-		v = j.p;
-		if (!skip(&j, 0))
-			return false;
-		vn = (size_t)(j.p - v);
-#define IS(s, n, text) ((n) == sizeof (text) - 1 && !memcmp(s, text, n))
-		if (IS(k, kn, "\"api\""))
-			api = IS(v, vn, "\"network-api\"");
-		else if (IS(k, kn, "\"type\""))
-			type = IS(v, vn, "\"controller\"");
-#undef IS
-	} while (take(&j, ','));
-	if (!take(&j, '}'))
-		return false;
-	space(&j);
-	return j.p == j.end && api && type;
-}
-
-/* A Controller says that it is there: do not let it wait for the minute. */
-static void heard(int64_t t)
-{
-	char b[SEARCH_MAX + 1];
-	ssize_t n;
-
-	for (int i = 0; i < 32 && (n = recv(search.fd, b, sizeof b, MSG_DONTWAIT)) >= 0; i++) {
-		int64_t at = t + some(1000);
-
-		if (registered || !search.ready || n > SEARCH_MAX || !from_controller(b, (size_t)n))
-			continue;
-		if (at < search.last + SEARCH_GAP_MS)
-			at = search.last + SEARCH_GAP_MS;
-		if (at < search.at)
-			search.at = at;
-	}
 }
 
 static int get_system(void)
@@ -1364,12 +1255,11 @@ int main(int argc, char **argv)
 		conns[i].fd = -1;
 	fprintf(stderr, "listening on port %d\n", api_port);
 	for (;;) {
-		struct pollfd f[MAX_CONNS + 2] = { { .fd = l, .events = POLLIN } };
+		struct pollfd f[MAX_CONNS + 1] = { { .fd = l, .events = POLLIN } };
 		int64_t t = now_ms(), next = t + 60000, again = search_step(t);
 
 		if (again < next)
 			next = again;
-		f[MAX_CONNS + 1] = (struct pollfd){ .fd = search.fd, .events = POLLIN };        /* -1 is passed over */
 
 		for (int i = 0; i < MAX_CONNS; i++) {
 			f[i + 1] = (struct pollfd){ .fd = conns[i].fd, .events = conns[i].fd >= 0 && !conns[i].drain && tls_wants_write(i) ? POLLOUT : POLLIN };
@@ -1385,7 +1275,7 @@ int main(int argc, char **argv)
 			next = restart_at;
 		if (upgrade_busy() && t + 1000 < next)
 			next = t + 1000;
-		if (poll(f, MAX_CONNS + 2, next > t ? (int)(next - t) : 0) < 0 && errno != EINTR)
+		if (poll(f, MAX_CONNS + 1, next > t ? (int)(next - t) : 0) < 0 && errno != EINTR)
 			return 1;
 		t = now_ms();
 		for (int i = 0; i < MAX_CONNS; i++) {
@@ -1404,8 +1294,6 @@ int main(int argc, char **argv)
 			restart_at = 0;
 			hw_restart();
 		}
-		if (f[MAX_CONNS + 1].revents)
-			heard(t);
 		if (f[0].revents)
 			accept_one(l);
 	}

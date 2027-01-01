@@ -443,28 +443,19 @@ bool hw_lasting(const char *dir)
 	return !statfs(dir, &s) && (uint32_t)s.f_type == JFFS2_SUPER_MAGIC;
 }
 
-int hw_udp_open(int port)
+/* The socket is there only for this, so that no UDP port stays open. */
+int hw_broadcast(int port, const void *data, size_t n)
 {
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), on = 1;
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = INADDR_BROADCAST };
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), on = 1, r = 0;
 
 	if (fd < 0)
 		return -errno;
 	if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, BRIDGE, sizeof BRIDGE) < 0 || setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on) < 0 ||
-	    bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-		int e = errno;
-
-		close(fd);
-		return -e;
-	}
-	return fd;
-}
-
-int hw_udp_send(int fd, int port, const void *data, size_t n)
-{
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = INADDR_BROADCAST };
-
-	return sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
+	    sendto(fd, data, n, 0, (struct sockaddr *)&a, sizeof a) < 0)
+		r = -errno;
+	close(fd);
+	return r;
 }
 
 /* Read a small sysfs file. Leaves out empty on failure: carrier and speed fail while a port is down. */

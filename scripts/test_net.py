@@ -49,18 +49,11 @@ sh("ip route replace default nexthop via 192.0.2.20 nexthop via 192.0.2.1"); eq(
 sh("ip route del default"); eq("no router known", (near("192.0.2.10"), near("192.0.2.1")), (True, True)); sh("ip route add default via 192.0.2.1")
 hw.hw_has_address.restype = ctypes.c_bool; hw.hw_lasting.restype = ctypes.c_bool; eq("has an address", hw.hw_has_address(), True); eq("not on flash", hw.hw_lasting(b"/tmp"), False)
 sh("ip addr del 192.0.2.2/24 dev br0; ip addr add 169.254.7.7/16 dev br0"); eq("a made-up address is none", hw.hw_has_address(), False); sh("ip addr del 169.254.7.7/16 dev br0; ip addr add 192.0.2.2/24 dev br0; ip route replace default via 192.0.2.1")
-fd = hw.hw_udp_open(18440); assert fd >= 0, fd; ear = []
+ear = []
 for p in (1, 8): x = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x800)); x.bind((f"far{p}", 0)); x.settimeout(2); ear.append(x)
-eq("broadcast sent", hw.hw_udp_send(fd, 18440, b"hello", 5), 0); f = [x.recv(200) for x in ear]
-eq("... out of every port, to everybody", [(x[:6], x[26:30], x[30:34], x[34:38], x[42:47]) for x in f], [(b"\xff" * 6, socket.inet_aton("192.0.2.2"), b"\xff" * 4, struct.pack(">HH", 18440, 18440), b"hello")] * 2)
-def udp(port, src, m, data):
-    u = struct.pack(">HHHH", 5000, 18440, 8 + len(data), 0) + data; h = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(u), 1, 0, 64, 17, 0, socket.inet_aton(src), b"\xff" * 4)
-    c = sum(struct.unpack(">10H", h)); c = (c >> 16) + (c & 0xffff); c = ~(c + (c >> 16)) & 0xffff; send(port, b"\xff" * 6 + m + b"\x08\0" + h[:10] + struct.pack(">H", c) + h[12:] + u)
-us = socket.socket(fileno=fd); udp(2, "192.0.2.10", mac(10), HI := b'{"api":"network-api","type":"controller"}')
-try:
-    while (got := us.recv(600)) == b"hello": pass      # our own one comes back too
-except BlockingIOError: got = None
-eq("a Controller is heard", got, HI)
+eq("broadcast sent", hw.hw_broadcast(18440, b"hello", 5), 0); f = [x.recv(200) for x in ear]
+eq("... out of every port, to everybody", [(x[:6], x[26:30], x[30:34], x[36:38], x[42:47]) for x in f], [(b"\xff" * 6, socket.inet_aton("192.0.2.2"), b"\xff" * 4, struct.pack(">H", 18440), b"hello")] * 2)
+eq("... and no UDP port stays open", open("/proc/net/udp").readlines()[1:], [])
 
 class Config(ctypes.Structure): _fields_ = [("enabled", ctypes.c_bool), ("name", ctypes.c_char * 65), ("speed", ctypes.c_int), ("untagged", ctypes.c_int), ("tagged", ctypes.c_uint8 * 512)]
 def vlans(p): return {v["vlan"]: sorted(v.get("flags", [])) for v in json.loads(sh(f"bridge -j vlan show dev lan{p}"))[0]["vlans"]}

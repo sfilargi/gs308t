@@ -9,7 +9,7 @@ BUILD_IMAGE=gs308t-build:1
 # Small, so that a shared build machine stays usable: override with CPUS=8 MEM=12g when it is idle.
 CPUS=${CPUS:-4}
 MEM=${MEM:-6g}
-VERSION=0.3.3
+VERSION=0.4.0
 SIGN_SECRET=gs308t/upgrade-signing  # the private key's place in OpenBao, under secret/
 SIGN_FIELD=private_key_pem
 BAO_TOKEN_FILE=${BAO_TOKEN_FILE:-$HOME/.bao-token}

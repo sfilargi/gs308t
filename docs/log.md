@@ -201,3 +201,12 @@ vulnerabilities in the pinned Mbed TLS, Linux, Dropbear and BusyBox versions, th
 - `FAKE_UDP` in `api/hw_fake.c` must keep its name and meaning: a test of `network-api` hears the searches through it.
 - Verified: `scripts/test-api.sh` (52 results) and `scripts/test-net.sh` (36), both of which also look that no UDP port stays
   open. Not on the switch yet.
+
+### Version 0.4.0 (2027-01-01)
+
+- Contains 1 to 7. Built from scratch in an empty output directory: `0.4.0+202701020044`, 2,625,218 bytes, 7 KB more than 0.3.2.
+- The number is that of the firmware. That the common definition is at 0.4.1 is a coincidence.
+- Verified with this image: all boot tests, with Netgear's settings area and power cuts (18 runs), `scripts/test-api.sh` (52) and
+  `scripts/test-net.sh` (36). The signature was checked with OpenSSL against `api/pubkey.h`.
+- Tested in the emulator only, not yet installed on the switch. To look at there: what is listed under 5, that `mac` is the
+  address on the label, and the button held for 5 to 10 seconds.
